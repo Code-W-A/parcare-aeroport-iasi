@@ -2,6 +2,7 @@ import type { BillingDetails, CustomerDetails } from "./booking-details";
 /** Stage 1 API contract. Money, bookings and loyalty mutations arrive in stage 2. */
 export type SavedCar = { id: string; plate: string; model: string; type: string };
 export type GuestProfile = {
+  emailVerified?: boolean;
   firstName?: string;
   lastName?: string;
   cars?: SavedCar[];
@@ -31,10 +32,14 @@ export type ApiErrorCode =
   | "CONFLICT"
   | "UNAVAILABLE";
 
-export type BookingStatus = "requested" | "confirmed" | "cancelled";
+export type BookingStatus = "requested" | "pending_payment" | "confirmed" | "cancelled";
 export type PaymentStatus = "unpaid" | "paid_at_site" | "paid_online";
 export type MovementStatus = "waiting" | "parked" | "departed";
+export type BookingEdit = Pick<BookingInput, "arrival" | "departure" | "licensePlate"> & { expectedRevision: number };
+export type BookingEditPreview = { totalBani: number; returnsFreeDay: boolean; token: string };
 export type BookingConfig = {
+  operatorPhone?: string;
+  privacyPolicyUrl?: string;
   loyaltyVersion?: 1 | 2;
   reservationsPerFreeDay?: number;
   capacity?: number;

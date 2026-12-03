@@ -1,3 +1,4 @@
+import { formatPlate } from "../license-plate";
 import {
   FieldPath,
   Filter,
@@ -229,7 +230,7 @@ export async function ownBookings(uid: string, p: Params) {
     direction: "asc" | "desc" = "asc";
   if (tab === "upcoming")
     q = q
-      .where("bookingStatus", "in", ["requested", "confirmed"])
+      .where("bookingStatus", "in", ["requested", "pending_payment", "confirmed"])
       .where("movementStatus", "in", ["waiting", "parked"])
       .where("arrivalAt", ">", now);
   if (tab === "ongoing") {
@@ -326,6 +327,7 @@ export function movementDto(
   return {
     ...d,
     id,
+    licensePlate: formatPlate(d.licensePlate || ""),
     scheduledAt: iso(d.scheduledAt)!,
     actualAt: iso(d.actualAt),
   } as ReportMovement;

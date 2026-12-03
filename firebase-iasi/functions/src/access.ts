@@ -49,8 +49,13 @@ export async function staffSession(req: Request): Promise<StaffSession> {
   const bearer = req.header("authorization")!.match(/^Bearer (\S+)$/i)![1];
   try {
     await getAuth().verifyIdToken(bearer, true);
-  } catch {
-    throw new ApiError(401, "UNAUTHENTICATED", "Sesiunea a fost revocată.");
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code === "auth/id-token-revoked" || code === "auth/user-disabled" || code === "auth/user-not-found")
+      throw new ApiError(401, "UNAUTHENTICATED", "Sesiunea a fost revocată.");
+    if (code === "auth/id-token-expired")
+      throw new ApiError(401, "UNAUTHENTICATED", "Sesiunea a expirat. Reia autentificarea.");
+    throw new ApiError(503, "UNAVAILABLE", "Sesiunea nu poate fi verificată momentan. Reîncearcă.");
   }
   const access = await getFirestore().doc(`staffAccess/${token.uid}`).get();
   if (

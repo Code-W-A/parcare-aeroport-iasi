@@ -3,7 +3,9 @@ import { detailFields, type CustomerDetails } from "../../lib/booking-details";
 export function CustomerDetailsForm({
   value,
   onChange,
+  emailAction,
 }: {
+  emailAction?: React.ReactNode;
   value: CustomerDetails;
   onChange: (d: CustomerDetails) => void;
 }) {
@@ -45,17 +47,22 @@ export function CustomerDetailsForm({
               group !== "company" || value.billingType === "company",
           )
           .map(([key, label, , max]) => (
-            <label key={key}>
-              {label}
-              {key === "orderNotes" ? " (opțional)" : ""}
-              <input
-                type={key === "email" ? "email" : "text"}
-                required={key !== "orderNotes"}
-                maxLength={max}
-                value={value[key]}
-                onChange={(e) => onChange({ ...value, [key]: e.target.value })}
-              />
-            </label>
+            <div key={key}>
+              <label>
+                {label}
+                {key === "orderNotes" ? " (opțional)" : ""}
+                <input
+                  type={key === "email" ? "email" : "text"}
+                  required={key !== "orderNotes"}
+                  maxLength={max}
+                  value={value[key]}
+                  onChange={(e) =>
+                    onChange({ ...value, [key]: e.target.value })
+                  }
+                />
+              </label>
+              {key === "email" && emailAction}
+            </div>
           ))}
       </div>
     </fieldset>

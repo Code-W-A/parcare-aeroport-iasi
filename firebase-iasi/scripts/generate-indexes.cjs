@@ -103,6 +103,7 @@ add(
 add("movements", ["active"], [["scheduledAt", "ASCENDING"]]);
 add("movements", ["active", "kind"], [["scheduledAt", "ASCENDING"]]);
 add("jobs", ["status"], [["dueAt", "ASCENDING"]]);
+add("bookings", ["bookingStatus"], [["paymentHoldExpiresAt", "ASCENDING"]]);
 const fieldOverrides = [
   ["audit", "changes"],
   ["bookings", "providerPayload"],

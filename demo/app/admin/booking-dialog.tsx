@@ -1,5 +1,6 @@
 "use client"
 
+import { formatPlate, validPlate, plateError } from "../../lib/license-plate"
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { X } from "lucide-react"
 import { currency, dateLabel, localTime, status, type Booking } from "./data"
@@ -64,13 +65,14 @@ export function BookingDialog({ booking, now, notice, onClose, onSave }: {
     const data = new FormData(event.currentTarget)
     const value = (key: string) => String(data.get(key) ?? "").trim()
     const clean = {
-      name: value("name"), phone: value("phone"), plate: value("plate").toUpperCase(),
+      name: value("name"), phone: value("phone"), plate: formatPlate(value("plate")),
       flight: value("flight"), arrival: value("arrival"), departure: value("departure"), amount: Number(value("amount")),
     }
     const issues: Record<string, string> = {}
     for (const field of fields) {
       if (field.required && !value(field.key)) issues[field.key] = "Completează acest câmp."
     }
+    if (!issues.plate && !validPlate(value("plate"))) issues.plate = plateError
     if (!issues.departure && clean.arrival && clean.departure <= clean.arrival) {
       issues.departure = "Plecarea trebuie să fie după sosire."
     }
@@ -138,6 +140,11 @@ export function BookingDialog({ booking, now, notice, onClose, onSave }: {
                   readOnly={key === "amount" && booking?.payment === "Achitat online"}
                   min={key === "amount" ? 0 : undefined} step={key === "amount" ? ".01" : undefined}
                   aria-invalid={Boolean(errors[key])} aria-describedby={errors[key] ? `error-${key}` : undefined}
+                  onBlur={key === "plate" ? event => {
+                    const plate = formatPlate(event.currentTarget.value)
+                    event.currentTarget.value = plate
+                    setValues(previous => ({ ...previous, plate }))
+                  } : undefined}
                   onInput={event => {
                     const value = event.currentTarget.value
                     setValues(previous => ({ ...previous, [key]: value }))
@@ -194,7 +201,7 @@ export function BookingDialog({ booking, now, notice, onClose, onSave }: {
 
 function formValues(booking: Booking | undefined, now: string) {
   return {
-    name: booking?.name ?? "", phone: booking?.phone ?? "", plate: booking?.plate ?? "",
+    name: booking?.name ?? "", phone: booking?.phone ?? "", plate: formatPlate(booking?.plate ?? ""),
     flight: booking?.flight ?? "", arrival: booking?.arrival ?? now, departure: booking?.departure ?? "",
     amount: booking ? String(booking.amount) : "",
   }

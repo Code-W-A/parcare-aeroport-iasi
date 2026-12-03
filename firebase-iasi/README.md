@@ -9,7 +9,7 @@ Etapa 2: vezi [modulele conectate, regulile comerciale și strategia de citire](
 
 - API Functions v2 TypeScript: `GET /v1/meta`, `POST /v1/guest/session`, `GET/PATCH /v1/me`, `GET /v1/staff/session`.
 - Guest email + telefon, identitate Firebase anonimă transparentă, sesiune persistentă și cache de profil 60 s (date vechi disponibile până la 24 h la eroare de rețea).
-- Un email introdus din nou nu acordă acces la istoricul altui profil. Recuperarea cu dovadă pe email rămâne pentru integrarea de lansare.
+- Recuperarea unui profil existent pe un dispozitiv nou cere confirmarea unui cod primit pe e-mail.
 - Personal: email/parolă, custom claim `role`, document `staffAccess/{uid}` activ. Revocarea se verifică la fiecare comandă și la revenirea în fereastra web.
 - Reguli implicite deny, scrieri client interzise pentru date comerciale, pagini limitate, indexuri inițiale. Modulele conectate și limitele lor sunt descrise în ETAPA_2.md.
 - Fără rezervări demo sau creditări/plăți simulate în modul `firebase`. Demo-ul rămâne disponibil explicit prin `*_APP_MODE=demo`.
@@ -73,3 +73,9 @@ Bootstrap-ul este utilitarul `functions/scripts/staff.cjs`, cu ADC/identitate de
 Firebase Auth cloud este activat și verificat: autentificare anonimă și email/parolă. Regulile și indexurile sunt publicate în proiectul Iași. Nu este creat automat un cont live de personal. Nu este publicat API-ul Functions și nu este activat Blaze/facturarea în etapa 1.
 
 Regulile și indexurile Iași se publică numai cu `--project parcare-aeroport-iasi` din acest director. Nu rula `firebase deploy` din vechea configurație a aplicației OTP. Înainte de lansare trebuie stabilite domeniile CORS reale, App Check, credențialele staff și URL-ul API publicat. Fișierele locale `.env` nu sunt o configurare a mediilor Vercel/EAS.
+
+### Asocierea unei rezervări manuale cu un profil Expo
+
+Personalul poate căuta un profil după adresa verificată și poate confirma asocierea înainte de salvare. În programul cu zile gratuite, rezervarea contribuie la confirmare. În programul cu puncte, contribuie la încasare. În ambele cazuri rezervarea se vede în contul clientului.
+
+Pentru activarea în cloud, configurează expeditorul verificat Resend în `IASI_MAIL_FROM` și cheia în secretul Firebase `IASI_MAIL_API_KEY`. Publică API-ul și clientul Expo compatibil, verifică primirea codului pe o adresă controlată, apoi activează `NEXT_PUBLIC_GUEST_LINK_ENABLED=true` la construirea panoului Next.js. În emulator, codul pentru test se citește cu Admin SDK din `emulatorMail/{uid}`. În cloud codul se livrează prin e-mail.

@@ -1,3 +1,4 @@
+import { matchingGuest } from "../email-verification";
 import express from "express";
 import { zeroFreeDays } from "./free-days";
 import { getFirestore } from "firebase-admin/firestore";
@@ -14,6 +15,8 @@ import {
   revisionSchema,
   bookingDto,
 } from "./domain";
+import { beginOnlinePayment, expireOnlineHolds, onlinePaymentView } from "./online-payment";
+import { paymentsConfigured } from "./stripe-client";
 import {
   availability,
   adjustLoyalty,
@@ -21,6 +24,7 @@ import {
   getConfig,
   mutateBooking,
   quoteFor,
+  previewGuestEdit,
   readNotification,
   saveConfig,
 } from "./service";
@@ -76,6 +80,7 @@ export function commerceRouter() {
     "/availability",
     route(async (req, res) => {
       await assertGuest(req);
+      await expireOnlineHolds();
       res.json(await availability(inputSchema.parse(req.body)));
     }),
   );
@@ -107,9 +112,25 @@ export function commerceRouter() {
         })
         .strict()
         .parse(req.body);
-      res.json(await createBooking(user.uid, true, input, key(req)));
+      await expireOnlineHolds();
+      const created = await createBooking(user.uid, true, input, key(req));
+      if (created.booking.bookingStatus !== "pending_payment") {
+        res.json(created);
+        return;
+      }
+      res.json({ ...created, payment: await beginOnlinePayment(user.uid, created.booking.id) });
     }),
   );
+  router.get("/bookings/:id/payment", route(async (req, res) => {
+    const user = await assertGuest(req);
+    res.json(await onlinePaymentView(user.uid, id(req.params.id)));
+  }));
+  router.post("/bookings/:id/payments/stripe", route(async (req, res) => {
+    const user = await assertGuest(req);
+    if (!paymentsConfigured())
+      throw new ApiError(503, "UNAVAILABLE", "Plata online nu este configurată.");
+    res.json({ payment: await beginOnlinePayment(user.uid, id(req.params.id)) });
+  }));
   router.get(
     "/bookings",
     route(async (req, res) => {
@@ -117,6 +138,20 @@ export function commerceRouter() {
       res.json(await ownBookings(user.uid, req.query));
     }),
   );
+  const editSchema = periodSchema.extend({
+    licensePlate: inputSchema.shape.licensePlate, expectedRevision: revisionSchema,
+  }).strict();
+  router.post("/bookings/:id/edit-preview", route(async (req, res) => {
+    const user = await assertGuest(req);
+    res.json(await previewGuestEdit(user.uid, id(req.params.id), editSchema.parse(req.body)));
+  }));
+  router.patch("/bookings/:id", route(async (req, res) => {
+    const user = await assertGuest(req);
+    const edit = editSchema.extend({ token: z.string().regex(/^[a-f0-9]{64}$/) }).parse(req.body);
+    const { booking } = await mutateBooking(user.uid, id(req.params.id), "edit",
+      { expectedRevision: edit.expectedRevision, guestEdit: edit }, key(req));
+    res.json({ booking });
+  }));
   router.post(
     "/bookings/:id/cancellation-request",
     route(async (req, res) => {
@@ -134,6 +169,8 @@ export function commerceRouter() {
           snap = await tx.get(ref);
         if (!snap.exists || snap.get("ownerUid") !== user.uid)
           throw new ApiError(404, "NOT_FOUND", "Rezervare indisponibilă.");
+        if (snap.get("bookingStatus") === "pending_payment")
+          throw new ApiError(409, "CONFLICT", "Plata online este în curs. Poți relua plata sau aștepta expirarea.");
         if (snap.get("cancellationRequest.status") === "pending") return;
         if (
           snap.get("revision") !== input.expectedRevision ||
@@ -200,6 +237,15 @@ export function commerceRouter() {
       });
     }),
   );
+  router.post("/admin/customer-match", route(async (req, res) => {
+    await staffSession(req);
+    const {email} = z.object({email: z.string().trim().toLowerCase().email().max(254)}).strict().parse(req.body);
+    const profile = await db().runTransaction(tx => matchingGuest(tx, email));
+    const config = await getConfig();
+    res.json({match: profile ? {uid: profile.id, name: profile.get("name") || "", email, configRevision: config.revision,
+      loyalty: !config.loyaltyEnabled ? "Programul de fidelitate este oprit." : config.loyaltyVersion === 2
+        ? "Rezervarea adaugă un progres la salvare." : "Punctele se acordă la încasare."} : null});
+  }));
   router.post(
     "/admin/bookings",
     route(async (req, res) => {
@@ -208,6 +254,8 @@ export function commerceRouter() {
         .extend({
           manualTotalBani: z.number().int().min(0).max(100_000_000).optional(),
           reason: z.string().trim().max(500).optional(),
+          configRevision: revisionSchema.optional(),
+          linkedGuestUid: z.string().min(1).max(128).optional(),
           customerId: z
             .string()
             .regex(/^[A-Za-z0-9_-]{1,128}$/)
@@ -215,6 +263,7 @@ export function commerceRouter() {
         })
         .strict()
         .parse(req.body);
+      await expireOnlineHolds();
       res.json(await createBooking(staff.uid, false, input, key(req)));
     }),
   );

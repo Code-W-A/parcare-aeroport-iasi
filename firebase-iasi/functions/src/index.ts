@@ -6,8 +6,10 @@ if (process.env.FUNCTIONS_EMULATOR === 'true' && (!process.env.FIREBASE_AUTH_EMU
   throw new Error('Auth and Firestore emulators must both be running.');
 }
 initializeApp();
-export const api = onRequest({ region: 'europe-west1', invoker: 'public', minInstances: 0, maxInstances: 5, concurrency: 20 }, createApp());
+export const api = onRequest({ secrets: ['IASI_MAIL_API_KEY'], region: 'europe-west1', invoker: 'public', minInstances: 0, maxInstances: 5, concurrency: 20 }, createApp());
 
 import { onSchedule } from 'firebase-functions/v2/scheduler';
+import { expireOnlineHolds } from './commerce/online-payment';
 import { processNotificationJobs } from './commerce/service';
 export const notificationReminders = onSchedule({schedule:'every 15 minutes',region:'europe-west1',timeZone:'Europe/Bucharest',maxInstances:1}, async () => { await processNotificationJobs(100); });
+export const expireOnlinePaymentHolds = onSchedule({schedule:'every 5 minutes',region:'europe-west1',timeZone:'Europe/Bucharest',maxInstances:1}, async () => { await expireOnlineHolds(50); });

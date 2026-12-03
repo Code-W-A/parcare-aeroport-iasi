@@ -1,3 +1,4 @@
+import { formatPlate, plateKey, validPlate, plateError } from "./license-plate";
 import express from "express";
 import { getAuth } from "firebase-admin/auth";
 import { createHash } from "node:crypto";
@@ -7,7 +8,9 @@ import { z } from "zod";
 import type { GuestProfile, SavedCar } from "./contracts";
 import { ApiError, assertGuest, staffSession } from "./access";
 import { billingOnly, emptyDetails } from "./booking-details";
-import { customerDetailsSchema, inputSchema } from "./commerce/domain";
+import { customerDetailsSchema } from "./commerce/domain";
+import { handleStripeWebhook } from "./commerce/online-payment";
+import { paymentsConfigured } from "./commerce/stripe-client";
 import { commerceRouter } from "./commerce/router";
 
 const email = z.string().trim().toLowerCase().email().max(254);
@@ -61,8 +64,8 @@ const patchInput = z
     licensePlate: z
       .string()
       .trim()
-      .max(15)
-      .transform((v) => v.toUpperCase())
+      .refine((v) => !v || validPlate(v), plateError)
+      .transform(formatPlate)
       .optional(),
     expectedRevision: z.number().int().nonnegative(),
   })
@@ -82,15 +85,16 @@ function profileDto(
     kind: "guest",
     firstName: data.firstName || "",
     lastName: data.lastName || "",
-    cars: data.cars || [],
+    cars: (data.cars || []).map((car: SavedCar) => ({ ...car, plate: formatPlate(car.plate || "") })),
     preferredCarId: data.preferredCarId || null,
     lastUsedCarId: data.lastUsedCarId || null,
     lastPersons: data.lastPersons || 1,
     email: data.email,
+    emailVerified: data.verifiedEmail === data.email,
     savedBilling: data.savedBilling || null,
     phone: data.phone,
     name: data.name || "",
-    licensePlate: data.licensePlate || "",
+    licensePlate: formatPlate(data.licensePlate || ""),
     revision: data.revision,
     updatedAt:
       data.updatedAt?.toDate?.().toISOString() || new Date().toISOString(),
@@ -144,6 +148,17 @@ export function createApp() {
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
+  app.post(
+    "/v1/webhooks/stripe",
+    express.raw({ type: "application/json", limit: "16kb" }),
+    (req, res, next) => {
+      const preserved = (req as express.Request & { rawBody?: Buffer }).rawBody;
+      const raw = Buffer.isBuffer(preserved) && preserved.length > 0 ? preserved : (req.body as Buffer);
+      handleStripeWebhook(raw, req.header("stripe-signature") || "")
+        .then((result) => res.json(result))
+        .catch(next);
+    },
+  );
   app.use(express.json({ limit: "16kb" }));
   const route =
     (
@@ -167,7 +182,7 @@ export function createApp() {
       stage: "applications",
       environment:
         process.env.FUNCTIONS_EMULATOR === "true" ? "emulator" : "cloud",
-      capabilities: { bookings: true, payments: false },
+      capabilities: { bookings: true, payments: paymentsConfigured() },
     }),
   );
   app.post(
@@ -228,6 +243,12 @@ export function createApp() {
       if (identityUser.customClaims?.role)
         throw new ApiError(403, "FORBIDDEN", "Identitate indisponibilă.");
       if (targetUid !== token.uid) {
+        await db.runTransaction(async tx => {
+          const [profile, currentIndex] = await tx.getAll(db.doc(`users/${targetUid}`), identity);
+          if (profile.get("email") !== normalized || currentIndex.get("uid") !== targetUid)
+            throw new ApiError(409, "CONFLICT", "Profilul a fost modificat. Reia autentificarea.");
+        });
+
         res.json({
           customToken: await getAuth().createCustomToken(targetUid, {
             customerSession: true,
@@ -244,6 +265,7 @@ export function createApp() {
         }
         const created = {
           ...input,
+          verifiedEmail: normalized,
           uid: token.uid,
           kind: "guest",
           name: "",
@@ -300,6 +322,7 @@ export function createApp() {
             "VALIDATION_ERROR",
             "Completează numele și prenumele (maximum 100 de caractere împreună).",
           );
+        let emailChanged = false;
         if (patch.email && patch.email !== snapshot.get("email")) {
           const indexRef = (value: string) =>
             getFirestore().doc(
@@ -326,12 +349,14 @@ export function createApp() {
               "CONFLICT",
               "Emailul este asociat altui profil.",
             );
+          emailChanged = true;
           transaction.set(nextIndex, { uid: token.uid });
           if (oldIndex.get("uid") === token.uid)
             transaction.delete(previousIndex);
         }
         const updated = {
           ...patch,
+          ...(emailChanged ? {verifiedEmail: patch.email} : {}),
           ...(patch.firstName !== undefined || patch.lastName !== undefined
             ? { name: contactName }
             : {}),
@@ -355,7 +380,7 @@ export function createApp() {
           id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
           car: z
             .object({
-              plate: inputSchema.shape.licensePlate,
+              plate: z.string().refine(validPlate, plateError).transform(formatPlate),
               model: z.string().trim().min(1).max(100),
               type: z.string().trim().min(1).max(100),
             })
@@ -386,12 +411,11 @@ export function createApp() {
               "VALIDATION_ERROR",
               "Completează datele mașinii.",
             );
-          const normalized = (s: string) => s.replace(/\s/g, "").toUpperCase();
           if (
             cars.some(
               (c) =>
                 c.id !== input.id &&
-                normalized(c.plate) === normalized(input.car!.plate),
+                plateKey(c.plate || "") === plateKey(input.car!.plate),
             )
           )
             throw new ApiError(
@@ -472,7 +496,7 @@ export function createApp() {
       ) {
         return res.status(400).json({
           code: "VALIDATION_ERROR",
-          message: "Verifică datele completate.",
+          message: error instanceof z.ZodError && error.issues.some(issue => ["plate", "licensePlate"].includes(String(issue.path.at(-1)))) ? plateError : "Verifică datele completate.",
           retryable: false,
         });
       }

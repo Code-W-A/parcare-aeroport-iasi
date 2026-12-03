@@ -1,3 +1,5 @@
+import { matchingGuest } from "../email-verification";
+import { formatPlate, plateKey } from "../license-plate";
 import { billingOnly } from "../booking-details";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -9,9 +11,12 @@ import {
 import { ApiError } from "../access";
 import type {
   BookingConfig,
+  BookingEdit,
+  BookingEditPreview,
   BookingInput,
   BookingRecord,
   GuestProfile,
+  SavedCar,
   LoyaltyRecord,
   NotificationMeta,
   Quote,
@@ -151,6 +156,7 @@ export async function saveConfig(
       );
     const { expectedRevision, ...fields } = input;
     const result: BookingConfig = {
+      ...actual,
       ...fields,
       configured: true,
       revision: actual.revision + 1,
@@ -309,6 +315,56 @@ function scheduleReminders(
     });
   }
 }
+const HOLD_MS = 15 * 60_000;
+function awardOnlineStay(
+  booking: FirebaseFirestore.DocumentData,
+  customer: LoyaltyRecord,
+  config: BookingConfig,
+  bookingId: string,
+) {
+  const beforePoints = customer.points || 0;
+  booking.bookingStatus = "confirmed";
+  booking.paymentStatus = "paid_online";
+  booking.paidAmountBani = booking.pricing.totalBani;
+  delete booking.paymentHoldExpiresAt;
+  customer.reservationCount = (customer.reservationCount || 0) + 1;
+  if (booking.loyaltyV2 && !booking.loyaltyV2.reversed && !booking.loyaltyV2.awarded) {
+    const loyalty = { ...booking.loyaltyV2 };
+    if (loyalty.freeDay === "reserved") {
+      if (!customer.freeDays?.reserved)
+        throw new ApiError(409, "CONFLICT", "Ziua gratuită nu mai este rezervată.");
+      customer.freeDays = { ...customer.freeDays, reserved: customer.freeDays.reserved - 1 };
+      loyalty.freeDay = "consumed";
+    }
+    if (loyalty.enabled) {
+      customer.freeDays = earnDay(customer.freeDays || zeroFreeDays(), loyalty.threshold);
+      loyalty.awarded = true;
+    }
+    booking.loyaltyV2 = loyalty;
+  }
+  if (!booking.loyaltyV2) {
+    const earned = booking.loyaltyEnabled ? booking.pricing.days * booking.pointsPerDay : 0;
+    booking.loyaltyAwarded = true;
+    booking.loyaltyPoints = earned;
+    customer.points = beforePoints + earned;
+    if (booking.benefitId) {
+      if (customer.reservedBookingId !== bookingId || customer.benefitId !== booking.benefitId)
+        throw new ApiError(409, "CONFLICT", "Rezervarea beneficiului nu mai este validă.");
+      customer.benefitStatus = "consumed";
+      customer.reservedBookingId = null;
+    }
+    if (
+      config.loyaltyEnabled &&
+      !["available", "reserved"].includes(customer.benefitStatus) &&
+      beforePoints < config.benefitThreshold &&
+      customer.points >= config.benefitThreshold
+    ) {
+      customer.benefitId = randomUUID();
+      customer.benefitPercent = config.benefitPercent;
+      customer.benefitStatus = "available";
+    }
+  }
+}
 export type CreateInput = BookingInput & {
   saveBilling?: boolean;
   applyBenefit?: boolean;
@@ -316,6 +372,7 @@ export type CreateInput = BookingInput & {
   benefitRevision?: number;
   expiresAt?: string;
   customerId?: string;
+  linkedGuestUid?: string;
   manualTotalBani?: number;
   reason?: string;
 };
@@ -363,14 +420,20 @@ export async function createBooking(
       );
     if (guest && !profile?.exists)
       throw new ApiError(409, "CONFLICT", "Completează întâi profilul guest.");
+    const linked = !guest && input.linkedGuestUid
+      ? await matchingGuest(tx, input.customerDetails?.email.trim().toLowerCase() || "") : null;
+    if (input.linkedGuestUid && (!linked || linked.id !== input.linkedGuestUid || input.customerId))
+      throw new ApiError(409, "CONFLICT", "Asocierea nu mai este validă. Caută din nou clientul.");
     const customerId = guest
       ? `guest_${actor}`
-      : input.customerId || `manual_${hash(input.phone.replace(/\D/g, ""))}`;
+      : linked ? `guest_${linked.id}` : input.customerId || `manual_${hash(input.phone.replace(/\D/g, ""))}`;
     const [configSnap, customerSnap] = await tx.getAll(
       configRef(),
       db().doc(`customers/${customerId}`),
     );
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
+    if (linked && input.configRevision !== config.revision)
+      throw new ApiError(409, "CONFLICT", "Setările au fost modificate. Caută din nou clientul.");
     if (guest && !config.requestsEnabled)
       throw new ApiError(
         409,
@@ -383,12 +446,14 @@ export async function createBooking(
         "NOT_FOUND",
         "Clientul selectat nu mai este disponibil.",
       );
+    if (linked && customerSnap.exists && customerSnap.get("ownerUid") !== linked.id)
+      throw new ApiError(409, "CONFLICT", "Selectează profilul verificat al clientului.");
     const customer = (customerSnap.data() ||
       emptyCustomer(
         customerId,
         input,
-        guest ? actor : null,
-        profile?.get("email") || "",
+        guest ? actor : linked?.id || null,
+        linked?.get("email") || profile?.get("email") || "",
       )) as LoyaltyRecord;
     if (guest) {
       if (
@@ -418,9 +483,11 @@ export async function createBooking(
         ? config.onlineDiscountPercent || 0
         : config.atParkingDiscountPercent || 0;
     const contactEmail = input.customerDetails?.email?.toLowerCase().trim();
+    let emailChanged = false;
     let nextIdentity: FirebaseFirestore.DocumentReference | undefined,
       oldIdentity: FirebaseFirestore.DocumentReference | undefined;
     if (guest && contactEmail && contactEmail !== profile?.get("email")) {
+      emailChanged = true;
       const emailRef = (email: string) =>
         db().doc(
           `emailIdentities/${createHash("sha256").update(email).digest("hex")}`,
@@ -471,16 +538,18 @@ export async function createBooking(
       times = period(input),
       now = Timestamp.now();
     await assertAvailable(tx, input, config);
+    const online = guest && (input.paymentMethod || "at_parking") === "online";
+    const freeOnline = online && cost.totalBani === 0;
     const booking = {
       ...(v2
         ? {
             loyaltyV2: {
-              enabled: guest && config.loyaltyEnabled,
+              enabled: (guest || !!linked) && config.loyaltyEnabled,
               threshold: config.reservationsPerFreeDay || 4,
               freeDay: freeDayApplied
                 ? ("reserved" as const)
                 : ("none" as const),
-              awarded: false,
+              awarded: !!linked && config.loyaltyEnabled,
               reversed: false,
               methodDiscount,
             },
@@ -503,8 +572,11 @@ export async function createBooking(
       ownerUid: customer.ownerUid,
       customerId,
       source: guest ? "app" : "manual",
-      bookingStatus: guest ? "requested" : "confirmed",
-      paymentStatus: "unpaid",
+      bookingStatus: !guest ? "confirmed" : freeOnline ? "confirmed" : online ? "pending_payment" : "requested",
+      paymentStatus: freeOnline ? "paid_online" : "unpaid",
+      ...(online && !freeOnline
+        ? { paymentHoldExpiresAt: Timestamp.fromMillis(now.toMillis() + HOLD_MS) }
+        : {}),
       movementStatus: "waiting",
       arrivedAt: null,
       departedAt: null,
@@ -549,10 +621,16 @@ export async function createBooking(
     const notify = await prepareNotices(
       tx,
       customer.ownerUid,
-      true,
+      !online || freeOnline,
       hash([ref.id, "created"]),
       ref.id,
-      guest ? "Cerere de rezervare trimisă" : "Rezervare confirmată",
+      freeOnline
+        ? "Rezervare confirmată"
+        : online
+          ? "Plată online începută"
+          : guest
+            ? "Cerere de rezervare trimisă"
+            : "Rezervare confirmată",
       `${booking.code} · ${input.licensePlate}`,
     );
     const nextCustomer = {
@@ -568,6 +646,35 @@ export async function createBooking(
     if (freeDayApplied && nextCustomer.freeDays) {
       nextCustomer.freeDays.available--;
       nextCustomer.freeDays.reserved++;
+    }
+    const freeDaysBefore = nextCustomer.freeDays ? { ...nextCustomer.freeDays } : undefined;
+    if (freeOnline) {
+      awardOnlineStay(booking, nextCustomer, config, ref.id);
+      if (v2)
+        tx.create(db().doc(`customers/${customerId}/loyaltyLedger/v2_${ref.id}_paid`), {
+          actorUid: actor,
+          bookingId: ref.id,
+          action: "online-payment",
+          before: freeDaysBefore || zeroFreeDays(),
+          after: nextCustomer.freeDays,
+          createdAt: now,
+        });
+      else if (booking.loyaltyAwarded)
+        tx.create(db().doc(`customers/${customerId}/loyaltyLedger/payment_${ref.id}`), {
+          actorUid: actor,
+          action: "earn",
+          delta: booking.loyaltyPoints,
+          bookingId: ref.id,
+          reason: "Plată online",
+          createdAt: now,
+        });
+    }
+    if (linked && booking.loyaltyV2?.awarded) {
+      const before = nextCustomer.freeDays || zeroFreeDays();
+      nextCustomer.freeDays = earnDay(before, booking.loyaltyV2.threshold);
+      tx.create(db().doc(`customers/${customerId}/loyaltyLedger/v2_${ref.id}_1`), {
+        actorUid: actor, bookingId: ref.id, action: "create", before, after: nextCustomer.freeDays, createdAt: now,
+      });
     }
     if (nextIdentity) tx.set(nextIdentity, { uid: actor });
     if (oldIdentity) tx.delete(oldIdentity);
@@ -585,13 +692,14 @@ export async function createBooking(
     const updatedProfile: GuestProfile | undefined = profile
       ? {
           uid: actor,
+          emailVerified: emailChanged || profile.get("verifiedEmail") === (contactEmail || profile.get("email")),
           kind: "guest",
-          email: input.customerDetails?.email || profile.get("email"),
+          email: contactEmail || profile.get("email"),
           firstName:
             input.customerDetails?.firstName || profile.get("firstName") || "",
           lastName:
             input.customerDetails?.lastName || profile.get("lastName") || "",
-          cars: profile.get("cars") || [],
+          cars: (profile.get("cars") || []).map((car: SavedCar) => ({ ...car, plate: formatPlate(car.plate || "") })),
           preferredCarId: profile.get("preferredCarId") || null,
           lastUsedCarId:
             input.savedCarId || profile.get("lastUsedCarId") || null,
@@ -616,6 +724,7 @@ export async function createBooking(
         phone: input.phone,
         licensePlate: input.licensePlate,
         email: updatedProfile.email,
+        ...(emailChanged ? {verifiedEmail: updatedProfile.email} : {}),
         firstName: updatedProfile.firstName || "",
         lastName: updatedProfile.lastName || "",
         lastUsedCarId: updatedProfile.lastUsedCarId || null,
@@ -634,6 +743,50 @@ export async function createBooking(
     return result;
   });
 }
+function editPrice(old: BookingRecord, edit: BookingEdit | BookingInput, config: BookingConfig) {
+  if (old.arrival === edit.arrival && old.departure === edit.departure)
+    return { pricing: old.pricing, returnsFreeDay: false };
+  const loyalty = old.loyaltyV2;
+  const hasFreeDay = loyalty?.freeDay === "reserved" || loyalty?.freeDay === "consumed";
+  const returnsFreeDay = hasFreeDay && period(edit).days > 1;
+  const percent = hasFreeDay && !returnsFreeDay ? 100 : loyalty?.methodDiscount ?? old.pricing.discountPercent;
+  return { pricing: pricing(edit, config, percent), returnsFreeDay };
+}
+
+function validateGuestEdit(old: BookingRecord, actor: string, edit: BookingEdit) {
+  if (old.ownerUid !== actor)
+    throw new ApiError(404, "NOT_FOUND", "Rezervare indisponibilă.");
+  assertRevision(old.revision, edit.expectedRevision);
+  if (!["requested", "confirmed"].includes(old.bookingStatus) || old.movementStatus !== "waiting" ||
+      old.cancellationRequest?.status === "pending" || Date.parse(old.arrivalAt) <= Date.now())
+    throw new ApiError(409, "CONFLICT", "Această rezervare nu mai poate fi modificată.");
+  const changed = old.arrival !== edit.arrival || old.departure !== edit.departure;
+  if (old.paymentStatus !== "unpaid" && changed)
+    throw new ApiError(409, "CONFLICT", "Pentru schimbarea perioadei achitate, contactează operatorul.");
+  if (!changed && plateKey(old.licensePlate) === plateKey(edit.licensePlate))
+    throw new ApiError(400, "VALIDATION_ERROR", "Modifică perioada sau numărul auto.");
+  if (period(edit).arrivalAt.toMillis() <= Date.now())
+    throw new ApiError(400, "VALIDATION_ERROR", "Alege o sosire viitoare.");
+}
+
+function editPreview(old: BookingRecord, edit: BookingEdit, config: BookingConfig): BookingEditPreview {
+  const { pricing: price, returnsFreeDay } = editPrice(old, edit, config);
+  return { totalBani: price.totalBani, returnsFreeDay,
+    token: hash([old.id, old.revision, edit.arrival, edit.departure, edit.licensePlate, price, returnsFreeDay]) };
+}
+
+export function previewGuestEdit(actor: string, id: string, edit: BookingEdit) {
+  return db().runTransaction(async tx => {
+    const [snap, settings] = await tx.getAll(db().doc(`bookings/${id}`), configRef());
+    if (!snap.exists) throw new ApiError(404, "NOT_FOUND", "Rezervare indisponibilă.");
+    const old = bookingDto(id, snap.data()!);
+    validateGuestEdit(old, actor, edit);
+    const config = { ...defaultConfig, ...settings.data() };
+    await assertAvailable(tx, { ...old, ...edit }, config, id, true);
+    return editPreview(old, edit, config);
+  });
+}
+
 export type Action =
   | "edit"
   | "confirm"
@@ -651,14 +804,18 @@ export async function mutateBooking(
     reason?: string;
     details?: BookingInput;
     manualTotalBani?: number;
+    guestEdit?: BookingEdit & { token: string };
   },
   key: string | undefined,
 ) {
-  const idem = commandRef(actor, `booking:${id}:${action}`, key),
+  const guestEdit = input.guestEdit;
+  const idem = commandRef(actor, `booking:${id}:${guestEdit ? "guest-edit" : action}`, key),
     fingerprint = hash(input),
     ref = db().doc(`bookings/${id}`);
   return db().runTransaction(async (tx) => {
     const [seen, snap] = await tx.getAll(idem, ref);
+    if (guestEdit && (!snap.exists || snap.get("ownerUid") !== actor))
+      throw new ApiError(404, "NOT_FOUND", "Rezervare indisponibilă.");
     if (seen.exists) {
       if (seen.get("fingerprint") !== fingerprint)
         throw new ApiError(
@@ -698,19 +855,33 @@ export async function mutateBooking(
       ...(old.loyaltyV2 ? initializeFreeDays(customer) : customer),
       revision: customer.revision + 1,
     };
-    if (action === "edit" && input.details)
-      await assertAvailable(tx, input.details, config, id);
+    let details = input.details;
+    let reason = input.reason || "";
+    if (guestEdit) {
+      const booking = bookingDto(id, old);
+      validateGuestEdit(booking, actor, guestEdit);
+      if (editPreview(booking, guestEdit, config).token !== guestEdit.token)
+        throw new ApiError(409, "CONFLICT", "Totalul s-a schimbat. Verifică din nou modificarea.");
+      const { arrival, departure, licensePlate } = guestEdit;
+      details = { arrival, departure, licensePlate, name: old.name, phone: old.phone, flight: old.flight || "" };
+      reason = [old.arrival !== arrival && `Sosire: ${old.arrival} → ${arrival}`,
+        old.departure !== departure && `Plecare: ${old.departure} → ${departure}`,
+        plateKey(old.licensePlate) !== plateKey(licensePlate) && `Număr auto: ${old.licensePlate} → ${licensePlate}`].filter(Boolean).join(" · ");
+      if (plateKey(old.licensePlate) !== plateKey(licensePlate)) delete next.savedCarId;
+    }
+    if (action === "edit" && details)
+      await assertAvailable(tx, details, config, id, !!guestEdit);
     else await tx.get(db().doc("availability/version"));
     if (action === "edit") {
-      if (!input.details)
+      if (!details)
         throw new ApiError(
           400,
           "VALIDATION_ERROR",
           "Datele rezervării lipsesc.",
         );
       const changed =
-        old.arrival !== input.details.arrival ||
-        old.departure !== input.details.departure;
+        old.arrival !== details.arrival ||
+        old.departure !== details.departure;
       if (old.movementStatus === "departed" && changed)
         throw new ApiError(
           409,
@@ -719,51 +890,31 @@ export async function mutateBooking(
         );
       if (
         old.movementStatus === "parked" &&
-        old.arrival !== input.details.arrival
+        old.arrival !== details.arrival
       )
         throw new ApiError(
           409,
           "CONFLICT",
           "Sosirea programată nu se modifică după intrare.",
         );
-      Object.assign(next, input.details, period(input.details));
-      if (input.details.customerDetails)
+      Object.assign(next, details, period(details));
+      if (details.customerDetails)
         next.name =
-          `${input.details.customerDetails.firstName} ${input.details.customerDetails.lastName}`.trim();
+          `${details.customerDetails.firstName} ${details.customerDetails.lastName}`.trim();
       delete next.days;
       if (changed) {
-        let proposed = pricing(
-          input.details,
-          config,
-          old.pricing.discountPercent || 0,
-        );
+        const { pricing: proposed, returnsFreeDay } = editPrice(bookingDto(id, old), details, config);
         if (old.loyaltyV2) {
-          if (!input.reason?.trim())
-            throw new ApiError(
-              400,
-              "VALIDATION_ERROR",
-              "Expliquează schimbarea perioadei și confirmă noul total.",
-            );
-          const l = { ...old.loyaltyV2 };
-          if (
-            period(input.details).days > 1 &&
-            ["reserved", "consumed"].includes(l.freeDay)
-          ) {
-            if (l.freeDay === "reserved") nextCustomer.freeDays!.reserved--;
+          if (!reason.trim())
+            throw new ApiError(400, "VALIDATION_ERROR", "Expliquează schimbarea perioadei și confirmă noul total.");
+          if (returnsFreeDay) {
+            if (old.loyaltyV2.freeDay === "reserved") nextCustomer.freeDays!.reserved--;
             nextCustomer.freeDays!.available++;
-            l.freeDay = "returned";
+            next.loyaltyV2 = { ...old.loyaltyV2, freeDay: "returned" };
           }
-          proposed = pricing(
-            input.details,
-            config,
-            ["reserved", "consumed"].includes(l.freeDay)
-              ? 100
-              : l.methodDiscount,
-          );
-          next.loyaltyV2 = l;
         }
         if (old.paymentStatus !== "unpaid") {
-          if (!input.reason?.trim())
+          if (!reason.trim())
             throw new ApiError(
               400,
               "VALIDATION_ERROR",
@@ -808,8 +959,10 @@ export async function mutateBooking(
         next.licensePlate,
         next.code,
       );
-      nextCustomer = { ...nextCustomer, name: next.name, phone: next.phone };
+      if (!guestEdit) nextCustomer = { ...nextCustomer, name: next.name, phone: next.phone };
     } else if (action === "confirm") {
+      if (old.bookingStatus === "pending_payment")
+        throw new ApiError(409, "CONFLICT", "Rezervarea online se confirmă după plată.");
       if (old.bookingStatus !== "requested")
         throw new ApiError(409, "CONFLICT", "Cererea este deja soluționată.");
       next.bookingStatus = "confirmed";
@@ -1002,8 +1155,8 @@ export async function mutateBooking(
       );
     tx.create(ref.collection("audit").doc(String(next.revision)), {
       actorUid: actor,
-      action,
-      reason: input.reason || "",
+      action: guestEdit ? "guest-edit" : action,
+      reason,
       createdAt: Timestamp.now(),
     });
     const result = { booking: bookingDto(id, next), loyalty: nextCustomer };
@@ -1211,14 +1364,14 @@ export async function availability(
   input: BookingInput,
   tx?: Transaction,
   exclude?: string,
+  configOverride?: BookingConfig,
 ) {
-  const config = await getConfig();
+  const config = configOverride ?? await getConfig();
   const times = period(input);
   const query = db()
     .collection("bookings")
     .where("arrivalAt", "<", times.departureAt);
   const snaps = tx ? await tx.get(query) : await query.get();
-  const plate = (v: string) => v.toUpperCase().replace(/[\s-]/g, "");
   const active = snaps.docs.filter(
     (s) =>
       s.id !== exclude &&
@@ -1227,7 +1380,7 @@ export async function availability(
       s.get("departureAt").toMillis() > times.arrivalAt.toMillis(),
   );
   const duplicate = active.some(
-    (s) => plate(s.get("licensePlate")) === plate(input.licensePlate),
+    (s) => plateKey(s.get("licensePlate") || "") === plateKey(input.licensePlate),
   );
   const events: [number, number][] = active.flatMap(
     (s) =>
@@ -1263,11 +1416,12 @@ async function assertAvailable(
   input: BookingInput,
   config: BookingConfig,
   exclude?: string,
+  requireUniquePlate = false,
 ) {
   await tx.get(db().doc("availability/version"));
-  if (!config.capacity) return; // Legacy installations remain usable until capacity is configured.
-  const result = await availability(input, tx, exclude);
-  if (!result.available)
+  if (!config.capacity && !requireUniquePlate) return; // Legacy installations remain usable until capacity is configured.
+  const result = await availability(input, tx, exclude, config);
+  if (result.duplicateReservation || (result.configured && !result.available))
     throw new ApiError(
       409,
       "CONFLICT",
@@ -1275,4 +1429,171 @@ async function assertAvailable(
         ? "Există o rezervare suprapusă pentru această mașină."
         : "Nu sunt locuri disponibile în perioada selectată.",
     );
+}
+
+export async function settleOnlinePayment(
+  id: string,
+  intent: { id: string; amount: number; currency: string; livemode: boolean },
+  eventId: string,
+) {
+  return db().runTransaction(async (tx) => {
+    const eventRef = db().doc(`providerEvents/${eventId}`);
+    const ref = db().doc(`bookings/${id}`);
+    const [seen, snap] = await tx.getAll(eventRef, ref);
+    if (seen.exists) return seen.get("result");
+    if (!snap.exists) {
+      tx.set(eventRef, { ignored: true, createdAt: Timestamp.now() });
+      return { ignored: true };
+    }
+    const old = snap.data()!;
+    const mismatch =
+      intent.livemode ||
+      intent.currency !== "ron" ||
+      intent.amount !== old.pricing?.totalBani ||
+      old.paymentMethod !== "online" ||
+      (old.stripePaymentIntentId && old.stripePaymentIntentId !== intent.id);
+    if (mismatch) {
+      tx.set(eventRef, { ignored: true, reason: "mismatch", createdAt: Timestamp.now() });
+      return { ignored: true };
+    }
+    if (old.paymentStatus === "paid_online" && old.bookingStatus === "confirmed") {
+      const result = { booking: bookingDto(id, old) };
+      tx.set(eventRef, { result, createdAt: Timestamp.now() });
+      return result;
+    }
+    const payable =
+      old.bookingStatus === "pending_payment" ||
+      (old.bookingStatus === "cancelled" && old.stripePaymentIntentId === intent.id);
+    if (!payable) {
+      tx.set(eventRef, { ignored: true, createdAt: Timestamp.now() });
+      return { ignored: true };
+    }
+    const [customerSnap, configSnap] = await tx.getAll(
+      db().doc(`customers/${old.customerId}`),
+      configRef(),
+    );
+    const config = (configSnap.data() || defaultConfig) as BookingConfig;
+    const customer = customerSnap.data() as LoyaltyRecord;
+    if (!customer)
+      throw new ApiError(409, "CONFLICT", "Evidența clientului nu este disponibilă.");
+    const now = Timestamp.now();
+    const next: FirebaseFirestore.DocumentData = { ...old, revision: old.revision + 1, updatedAt: now };
+    const nextCustomer = {
+      ...(old.loyaltyV2 ? initializeFreeDays(customer) : { ...customer }),
+      revision: customer.revision + 1,
+    };
+    const beforeFree = nextCustomer.freeDays ? { ...nextCustomer.freeDays } : zeroFreeDays();
+    if (old.loyaltyV2?.reversed) {
+      next.bookingStatus = "confirmed";
+      next.paymentStatus = "paid_online";
+      next.paidAmountBani = old.pricing.totalBani;
+      delete next.paymentHoldExpiresAt;
+      nextCustomer.reservationCount = (nextCustomer.reservationCount || 0) + 1;
+    } else awardOnlineStay(next, nextCustomer, config, id);
+    const notify = await prepareNotices(
+      tx,
+      old.ownerUid,
+      true,
+      hash([id, "paid-online", next.revision]),
+      id,
+      "Rezervare confirmată",
+      `${next.code} · ${next.licensePlate}`,
+    );
+    tx.set(ref, next);
+    customerWrite(tx, nextCustomer);
+    projection(tx, id, old, next);
+    scheduleReminders(tx, id, next, config);
+    notify();
+    if (next.loyaltyV2 && !old.loyaltyV2?.reversed)
+      tx.create(db().doc(`customers/${old.customerId}/loyaltyLedger/v2_${id}_paid`), {
+        actorUid: "stripe",
+        bookingId: id,
+        action: "online-payment",
+        before: beforeFree,
+        after: nextCustomer.freeDays,
+        createdAt: now,
+      });
+    else if (!old.loyaltyV2 && next.loyaltyAwarded)
+      tx.create(db().doc(`customers/${old.customerId}/loyaltyLedger/payment_${id}`), {
+        actorUid: "stripe",
+        action: "earn",
+        delta: next.loyaltyPoints,
+        bookingId: id,
+        reason: "Plată online",
+        createdAt: now,
+      });
+    tx.create(ref.collection("audit").doc(`paid_${next.revision}`), {
+      actorUid: "stripe",
+      action: "online-payment",
+      reason: intent.id,
+      createdAt: now,
+    });
+    const result = { booking: bookingDto(id, next), loyalty: nextCustomer };
+    tx.set(eventRef, { result, createdAt: now });
+    return result;
+  });
+}
+
+export async function releaseOnlineHold(id: string) {
+  return db().runTransaction(async (tx) => {
+    const ref = db().doc(`bookings/${id}`);
+    const snap = await tx.get(ref);
+    if (!snap.exists || snap.get("bookingStatus") !== "pending_payment") return { released: false };
+    const old = snap.data()!;
+    const [customerSnap, configSnap] = await tx.getAll(
+      db().doc(`customers/${old.customerId}`),
+      configRef(),
+    );
+    const config = (configSnap.data() || defaultConfig) as BookingConfig;
+    const customer = customerSnap.data() as LoyaltyRecord;
+    const now = Timestamp.now();
+    const next: FirebaseFirestore.DocumentData = {
+      ...old,
+      bookingStatus: "cancelled",
+      revision: old.revision + 1,
+      updatedAt: now,
+    };
+    delete next.paymentHoldExpiresAt;
+    const nextCustomer = {
+      ...(old.loyaltyV2 ? initializeFreeDays(customer) : { ...customer }),
+      revision: (customer?.revision || 0) + 1,
+    };
+    if (old.loyaltyV2 && !old.loyaltyV2.reversed && nextCustomer.freeDays) {
+      const loyalty = { ...old.loyaltyV2 };
+      if (loyalty.freeDay === "reserved") {
+        nextCustomer.freeDays.reserved = Math.max(0, nextCustomer.freeDays.reserved - 1);
+        nextCustomer.freeDays.available++;
+        loyalty.freeDay = "returned";
+      }
+      if (loyalty.awarded)
+        nextCustomer.freeDays = reverseDay(nextCustomer.freeDays, loyalty.threshold);
+      loyalty.reversed = true;
+      next.loyaltyV2 = loyalty;
+    }
+    if (old.paymentStatus === "unpaid" && customer?.reservedBookingId === id) {
+      nextCustomer.benefitStatus = "available";
+      nextCustomer.reservedBookingId = null;
+    }
+    const notify = await prepareNotices(
+      tx,
+      old.ownerUid,
+      false,
+      hash([id, "payment-expired", next.revision]),
+      id,
+      "Plata online a expirat",
+      `${next.code} · ${next.licensePlate}`,
+    );
+    tx.set(ref, next);
+    if (customer) customerWrite(tx, nextCustomer);
+    projection(tx, id, old, next);
+    scheduleReminders(tx, id, next, config);
+    notify();
+    tx.create(ref.collection("audit").doc(`expired_${next.revision}`), {
+      actorUid: "stripe",
+      action: "online-expired",
+      reason: "Intervalul de plată a expirat.",
+      createdAt: now,
+    });
+    return { released: true };
+  });
 }

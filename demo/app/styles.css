@@ -204,10 +204,16 @@ input[aria-invalid="true"] { border-color: #a02636; }
 @media (max-width: 760px) {
   .connected-topbar > span:first-of-type { display:none; }
   .connected-topbar .demo-label { font-size:.7rem; white-space:normal; }
-  .connected-topbar .verify-access { font-size:0; padding:6px; min-width:40px; }
-  .connected-topbar .verify-access::before { content:'↻'; font-size:20px; }
   .connected-topbar .icon-button { flex-shrink:0; }
 }
 
 .brand-icon { background: #fff; }
 .brand-icon img { object-fit: contain; }
+
+.booking-entry, .booking-entry-main { display: grid; gap: 14px; align-content: start; }
+.booking-entry > fieldset { min-width: 0; margin: 0; }
+@media (min-width: 1000px) {
+  .booking-dialog:has(.booking-entry) { width: min(1240px, calc(100vw - 48px)); }
+  .booking-entry { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; column-gap: 24px; }
+  .booking-entry > .actions { grid-column: 1 / -1; }
+}

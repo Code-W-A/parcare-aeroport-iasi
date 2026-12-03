@@ -1,3 +1,4 @@
+import { formatPlate, validPlate, plateError } from "../license-plate";
 import {
   detailErrors,
   cleanDetails,
@@ -30,8 +31,17 @@ export const defaultConfig: BookingConfig = {
   arrivalReminderMinutes: 1440,
   departureReminderMinutes: 30,
 };
+export const phoneSchema = z
+  .string()
+  .trim()
+  .min(9)
+  .max(32)
+  .regex(/^\+?[\d ()-]+$/)
+  .refine((v) => /^\d{9,15}$/.test(v.replace(/\D/g, "")));
 export const configSchema = z
   .object({
+    operatorPhone: z.union([z.literal(""), phoneSchema]).optional(),
+    privacyPolicyUrl: z.union([z.literal(""), z.url({ protocol: /^https$/ }).max(2048)]).optional(),
     capacity: z.number().int().min(1).max(100000).optional(),
     onlineDiscountPercent: z.number().int().min(0).max(100).default(0),
     atParkingDiscountPercent: z.number().int().min(0).max(100).default(0),
@@ -48,13 +58,6 @@ export const configSchema = z
     departureReminderMinutes: z.number().int().min(0).max(1440),
   })
   .strict();
-export const phoneSchema = z
-  .string()
-  .trim()
-  .min(9)
-  .max(32)
-  .regex(/^\+?[\d ()-]+$/)
-  .refine((v) => /^\d{9,15}$/.test(v.replace(/\D/g, "")));
 const localDate = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
 export const periodSchema = z.object({
   arrival: localDate,
@@ -95,14 +98,7 @@ export const inputSchema = periodSchema.extend({
     .optional(),
   name: z.string().trim().min(3).max(100),
   phone: phoneSchema,
-  licensePlate: z
-    .string()
-    .trim()
-    .min(3)
-    .max(15)
-    .regex(/^[\p{L}\d -]+$/u)
-    .refine((v) => /\d/.test(v))
-    .transform((v) => v.toUpperCase()),
+  licensePlate: z.string().refine(validPlate, plateError).transform(formatPlate),
   flight: z.string().trim().max(100).default(""),
 });
 export const revisionSchema = z.number().int().positive();
@@ -204,11 +200,19 @@ export function bookingDto(
   id: string,
   data: FirebaseFirestore.DocumentData,
 ): BookingRecord {
-  const { searchPrefixes, loyaltyAwarded, loyaltyPoints, benefitId, ...rest } =
-    data;
+  const {
+    searchPrefixes,
+    loyaltyAwarded,
+    loyaltyPoints,
+    benefitId,
+    stripePaymentIntentId,
+    paymentHoldExpiresAt,
+    ...rest
+  } = data;
   return {
     ...rest,
     id,
+    licensePlate: formatPlate(data.licensePlate || ""),
     arrivalAt: iso(data.arrivalAt),
     departureAt: iso(data.departureAt),
     arrivedAt: iso(data.arrivedAt),

@@ -25,6 +25,21 @@ async function request(method, route, who, data, extra = {}) {
   return {status:response.status,body:await response.json()};
 }
 const contact = {email:'guest@example.com',phone:'0700123456'};
+test('staff verification distinguishes a revoked session from an unavailable Firebase service', async (t) => {
+  let failure = 'auth/id-token-revoked';
+  t.mock.method(getAuth(), 'verifyIdToken', async (_token, checkRevoked) => {
+    if (checkRevoked) throw Object.assign(new Error('Verification failed'), {code: failure});
+    return {uid: 'test-staff', role: 'admin'};
+  });
+  const who = {token: 'local-test-token'};
+  const revoked = await request('GET', '/v1/staff/session', who);
+  assert.equal(revoked.status, 401);
+  assert.equal(revoked.body.code, 'UNAUTHENTICATED');
+  failure = 'auth/internal-error';
+  const unavailable = await request('GET', '/v1/staff/session', who);
+  assert.equal(unavailable.status, 503);
+  assert.equal(unavailable.body.code, 'UNAVAILABLE');
+});
 before(async () => {
   if (!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AUTH_EMULATOR_HOST) throw Error('Emulators are mandatory. Never run against live data.');
   process.env.GCLOUD_PROJECT = projectId;
@@ -53,6 +68,7 @@ test('guest session restores its profile, validates payload and returns a recove
   assert.deepEqual(again.body.profile,a.body.profile);
   const b = await request('POST','/v1/guest/session',bob,contact);
   assert.equal(b.status,200); assert.ok(b.body.customToken);
+  assert.ok((await request('POST','/v1/guest/session',bob,contact)).body.customToken);
   assert.equal((await request('POST','/v1/guest/session',alice,{...contact,uid:bob.uid})).status,400);
   assert.equal((await request('POST','/v1/guest/session',alice,{email:'bad',phone:'x'})).status,400);
   assert.equal((await request('GET','/v1/me',alice)).body.profile.email,contact.email);
@@ -108,3 +124,4 @@ test('Firestore Rules: own reads only, bounded queries, no financial or role wri
   await assertFails(getDoc(doc(staffDb,`users/${staffId}/meta/notifications`)));
   await assertFails(getDoc(doc(staffDb,'bookings/a')));
 });
+
