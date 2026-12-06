@@ -101,6 +101,9 @@ export const inputSchema = periodSchema.extend({
   licensePlate: z.string().refine(validPlate, plateError).transform(formatPlate),
   flight: z.string().trim().max(100).default(""),
 });
+export const staffInputSchema = inputSchema.extend({
+  customerDetails: customerDetailsSchema,
+});
 export const revisionSchema = z.number().int().positive();
 export function localTime(date: Date) {
   const parts = new Intl.DateTimeFormat("sv-SE", {

@@ -245,6 +245,12 @@ input[aria-invalid="true"] { border-color: #a02636; }
 .brand-icon { background: #fff; }
 .brand-icon img { object-fit: contain; }
 
+.client-suggest { position: relative; }
+.client-suggest-list { position: absolute; z-index: 3; left: 0; right: 0; margin: 0; padding: 4px; list-style: none; background: #fff; border: 1px solid var(--line); border-radius: 10px; max-height: 240px; overflow: auto; box-shadow: 0 8px 24px rgba(21, 46, 73, .12); }
+.client-suggest-list button { width: 100%; text-align: left; background: transparent; border: 0; border-radius: 8px; padding: 8px 10px; }
+.client-suggest-list button:hover { background: #f7f9ff; }
+.client-suggest-list small { display: block; color: var(--muted); }
+.client-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .booking-entry, .booking-entry-main { display: grid; gap: 14px; align-content: start; }
 .booking-entry > fieldset { min-width: 0; margin: 0; }
 @media (min-width: 900px) {

@@ -51,6 +51,7 @@ export function CustomerDetailsForm({
               <label>
                 {label}
                 {key === "orderNotes" ? " (opțional)" : ""}
+                {key === "email" ? " *" : ""}
                 <input
                   type={key === "email" ? "email" : "text"}
                   required={key !== "orderNotes"}

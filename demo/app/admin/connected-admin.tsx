@@ -5,6 +5,7 @@ import {
   CustomerDetailsReadOnly,
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
+import { prefillBookingFromCustomer } from "./client-prefill";
 import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Bell, CarFront, LogOut, Menu, Plus, RefreshCw, X } from "lucide-react";
 import {
@@ -52,6 +53,7 @@ function adminNumberInput(
 const sections = [
   ["today", "Azi"],
   ["bookings", "Rezervări"],
+  ["clients", "Clienți"],
   ["reports", "Rapoarte"],
   ["loyalty", "Fidelizare"],
   ["alerts", "Alerte"],
@@ -106,7 +108,8 @@ export function ConnectedAdmin({
   const [section, setSection] = useState("today"),
     [menu, setMenu] = useState(false),
     [now, setNow] = useState(() => localTime()),
-    [selection, setSelection] = useState<BookingRecord | "new" | null>(null);
+    [selection, setSelection] = useState<BookingRecord | "new" | null>(null),
+    [preset, setPreset] = useState<ClientPreset | null>(null);
   const toast = useToast(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -128,6 +131,11 @@ export function ConnectedAdmin({
     }),
     [reportCursor, setReportCursor] = useState(""),
     [reportPages, setReportPages] = useState<ReportMovement[]>([]);
+  const [clientSearch, setClientSearch] = useState(""),
+    [clientQuery, setClientQuery] = useState("");
+  const [clientCursor, setClientCursor] = useState(""),
+    [clientPages, setClientPages] = useState<LoyaltyRecord[]>([]),
+    [clientRecord, setClientRecord] = useState<LoyaltyRecord | null>(null);
   const [customerSearch, setCustomerSearch] = useState(""),
     [customerQuery, setCustomerQuery] = useState("");
   const [customerCursor, setCustomerCursor] = useState(""),
@@ -192,6 +200,28 @@ export function ConnectedAdmin({
         reportCursor ? merge(old, report.data!.items) : report.data!.items,
       );
   }, [report.data, reportCursor]);
+  useEffect(() => {
+    if (clientQuery === clientSearch.trim()) return;
+    const t = setTimeout(() => {
+      setClientQuery(clientSearch.trim());
+      setClientCursor("");
+      setClientPages([]);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [clientQuery, clientSearch]);
+  const directory = useAdminResource<Page<LoyaltyRecord>>(
+    section === "clients"
+      ? `/admin/customer-lookup?search=${encodeURIComponent(clientQuery)}&cursor=${encodeURIComponent(clientCursor)}`
+      : null,
+  );
+  useEffect(() => {
+    if (directory.data)
+      setClientPages((old) =>
+        clientCursor
+          ? merge(old, directory.data!.items)
+          : directory.data!.items,
+      );
+  }, [directory.data, clientCursor]);
   useEffect(() => {
     if (customerQuery === customerSearch.trim()) return;
     const t = setTimeout(() => {
@@ -288,6 +318,34 @@ export function ConnectedAdmin({
     toast.show("Operațiunea a fost salvată.");
     invalidateAdmin(["/admin/bookings", "/admin/customers", "/admin/reports"]);
   }
+  async function bookFor(client: LoyaltyRecord) {
+    await run(async () => {
+      const history = await staffRequest<Page<BookingRecord>>(
+        `/admin/customers/${client.id}/bookings?limit=1`,
+      );
+      const values = prefillBookingFromCustomer(client, history.items[0]);
+      values.arrival = localTime();
+      const linked =
+        !!client.ownerUid && client.id === `guest_${client.ownerUid}`;
+      let configRevision = 0;
+      if (linked && client.email) {
+        const match = await staffRequest<{
+          match: { uid: string; configRevision: number } | null;
+        }>("/admin/customer-match", "POST", { email: client.email });
+        if (match.match?.uid === client.ownerUid)
+          configRevision = match.match.configRevision;
+      }
+      setPreset({
+        customerId: linked ? "" : client.id,
+        linkedGuestUid: linked ? client.ownerUid || "" : "",
+        configRevision,
+        values,
+      });
+      setClientRecord(null);
+      setCustomer(null);
+      setSelection("new");
+    });
+  }
   async function open(id: string) {
     await run(async () => {
       const result = await staffRequest<{ booking: BookingRecord }>(
@@ -303,7 +361,9 @@ export function ConnectedAdmin({
       ? bookings.error
       : section === "reports"
         ? report.error
-        : section === "loyalty"
+        : section === "clients"
+          ? directory.error
+          : section === "loyalty"
           ? customers.error || loyaltyConfig.error
           : section === "alerts"
             ? messages.error
@@ -414,7 +474,10 @@ export function ConnectedAdmin({
             {["today", "bookings"].includes(section) && (
               <button
                 className="button primary"
-                onClick={() => setSelection("new")}
+                onClick={() => {
+                  setPreset(null);
+                  setSelection("new");
+                }}
               >
                 <Plus size={18} />
                 Rezervare nouă
@@ -774,6 +837,62 @@ export function ConnectedAdmin({
               )}
             </section>
           )}
+          {section === "clients" && (
+            <section className="panel">
+              <h2>Clienți</h2>
+              <div className="filters">
+                <label>
+                  Caută client
+                  <input
+                    value={clientSearch}
+                    onChange={(e) => setClientSearch(e.target.value)}
+                    placeholder="Nume, telefon sau email"
+                  />
+                </label>
+                <button
+                  className="button secondary"
+                  onClick={() => void directory.refresh()}
+                >
+                  Actualizează
+                </button>
+              </div>
+              <p className="cache-note">
+                Emailul din ultima rezervare identifică clientul și în aplicație.
+              </p>
+              {clientPages.map((c) => (
+                <div className="customer-row" key={c.id}>
+                  <button className="text-button" onClick={() => setClientRecord(c)}>
+                    <strong>{c.name || "Client fără nume"}</strong>
+                    <small>
+                      {c.email || "—"} · {c.phone} · {c.reservationCount} rezervări
+                    </small>
+                  </button>
+                  <span>
+                    {c.ownerUid ? "În aplicație" : "Doar în registru"}
+                  </span>
+                  <button
+                    className="button secondary"
+                    onClick={() => void bookFor(c)}
+                  >
+                    Adaugă rezervare
+                  </button>
+                </div>
+              ))}
+              {!clientPages.length && (
+                <p className="empty">
+                  {directory.loading ? "Se încarcă…" : "Niciun client."}
+                </p>
+              )}
+              {directory.data?.nextCursor && (
+                <button
+                  className="button secondary"
+                  onClick={() => setClientCursor(directory.data!.nextCursor!)}
+                >
+                  Încarcă mai multe
+                </button>
+              )}
+            </section>
+          )}
           {section === "loyalty" && (
             <section className="panel">
               <h2>{freeDayProgram ? "Clienți" : "Clienți recurenți"}</h2>
@@ -908,10 +1027,15 @@ export function ConnectedAdmin({
       </div>
       {selection && (
         <BookingEditor
-          key={selection === "new" ? "new" : selection.id}
+          key={selection === "new" ? `new-${preset?.customerId || preset?.linkedGuestUid || "blank"}` : selection.id}
           booking={selection === "new" ? undefined : selection}
-          onClose={() => setSelection(null)}
+          preset={selection === "new" ? preset : null}
+          onClose={() => {
+            setPreset(null);
+            setSelection(null);
+          }}
           onSaved={(booking) => {
+            setPreset(null);
             setSelection(booking);
             updateOperationalBooking(booking);
             setPages((old) =>
@@ -921,6 +1045,7 @@ export function ConnectedAdmin({
             invalidateAdmin([
               "/admin/bookings",
               "/admin/customers",
+              "/admin/customer-lookup",
               "/admin/reports",
             ]);
           }}
@@ -943,7 +1068,28 @@ export function ConnectedAdmin({
             setCustomer(null);
             void open(id);
           }}
+          onBook={(record) => void bookFor(record)}
         />
+      {clientRecord && (
+        <CustomerEditor
+          key={`client-${clientRecord.id}`}
+          customer={clientRecord}
+          onClose={() => setClientRecord(null)}
+          onSaved={(c) => {
+            setClientRecord(c);
+            setClientPages((old) =>
+              old.map((item) => (item.id === c.id ? c : item)),
+            );
+            toast.show("Fidelizarea clientului a fost actualizată.");
+            invalidateAdmin(["/admin/customers", "/admin/customer-lookup"]);
+          }}
+          onOpen={(id) => {
+            setClientRecord(null);
+            void open(id);
+          }}
+          onBook={(record) => void bookFor(record)}
+        />
+      )}
       )}
     </div>
   );
@@ -1015,12 +1161,20 @@ function BookingTable({
     </>
   );
 }
+type ClientPreset = {
+  customerId: string;
+  linkedGuestUid: string;
+  configRevision: number;
+  values: BookingInput;
+};
 function BookingEditor({
   booking,
+  preset,
   onClose,
   onSaved,
 }: {
   booking?: BookingRecord;
+  preset?: ClientPreset | null;
   onClose: () => void;
   onSaved: (b: BookingRecord) => void;
 }) {
@@ -1035,9 +1189,25 @@ function BookingEditor({
     [auditCursor, setAuditCursor] = useState(""),
     [auditRows, setAuditRows] = useState<AuditRecord[]>([]);
   type GuestMatch = {uid: string; name: string; email: string; configRevision: number; loyalty: string};
-  const [match, setMatch] = useState<GuestMatch | null>(null);
-  const [linkedUid, setLinkedUid] = useState("");
-  const [matchMessage, setMatchMessage] = useState("");
+  const pinned = useRef(Boolean(preset?.customerId || preset?.linkedGuestUid));
+  const [match, setMatch] = useState<GuestMatch | null>(
+    preset?.linkedGuestUid
+      ? {
+          uid: preset.linkedGuestUid,
+          name: preset.values.name,
+          email: preset.values.customerDetails?.email || "",
+          configRevision: preset.configRevision,
+          loyalty: "",
+        }
+      : null,
+  );
+  const [linkedUid, setLinkedUid] = useState(preset?.linkedGuestUid || "");
+  const [selectedCustomerId, setSelectedCustomerId] = useState(preset?.customerId || "");
+  const [clientQuery, setClientQuery] = useState("");
+  const [suggestions, setSuggestions] = useState<LoyaltyRecord[]>([]);
+  const [matchMessage, setMatchMessage] = useState(
+    preset?.values.name ? `${preset.values.name} · ${preset.values.customerDetails?.email || preset.values.phone}` : "",
+  );
   const [linkNeedsReview, setLinkNeedsReview] = useState(false);
   const [searching, setSearching] = useState(false);
   const lookupVersion = useRef(0);
@@ -1056,29 +1226,116 @@ function BookingEditor({
           departure: booking.departure,
         }
       : {
-          customerDetails: emptyDetails(),
-          name: "",
-          phone: "",
-          licensePlate: "",
-          flight: "",
-          arrival: localTime(),
-          departure: "",
+          ...(preset?.values || {
+            customerDetails: emptyDetails(),
+            name: "",
+            phone: "",
+            licensePlate: "",
+            flight: "",
+          }),
+          arrival: preset?.values.arrival || localTime(),
+          departure: preset?.values.departure || "",
         },
   );
-  async function lookupGuest() {
-    const version = ++lookupVersion.current;
-    setSearching(true);
-    setMatchMessage("");
-    try {
-      const result = await staffRequest<{match: GuestMatch | null}>("/admin/customer-match", "POST", {email: values.customerDetails?.email});
-      if (version !== lookupVersion.current) return;
-      setMatch(result.match);
-      if (!result.match) setMatchMessage("Nu există un profil verificat unic. Poți salva rezervarea manuală.");
-    } catch (e) {
-      if (version === lookupVersion.current) setMatchMessage(e instanceof Error ? e.message : "Căutarea a eșuat.");
-    } finally {
-      if (version === lookupVersion.current) setSearching(false);
+  useEffect(() => {
+    if (current) return;
+    const term = clientQuery.trim();
+    if (term.length < 2) {
+      setSuggestions([]);
+      return;
     }
+    const timer = setTimeout(() => {
+      void staffRequest<Page<LoyaltyRecord>>(
+        `/admin/customer-lookup?search=${encodeURIComponent(term)}&limit=8`,
+      )
+        .then((page) => setSuggestions(page.items))
+        .catch(() => setSuggestions([]));
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [clientQuery, current]);
+  useEffect(() => {
+    if (current || pinned.current) return;
+    const email = values.customerDetails?.email.trim().toLowerCase() || "";
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+    const version = ++lookupVersion.current;
+    const timer = setTimeout(() => {
+      setSearching(true);
+      void staffRequest<{ match: GuestMatch | null }>(
+        "/admin/customer-match",
+        "POST",
+        { email },
+      )
+        .then((result) => {
+          if (version !== lookupVersion.current || pinned.current) return;
+          setMatch(result.match);
+          setLinkedUid(result.match?.uid || "");
+          if (result.match) setSelectedCustomerId("");
+          setMatchMessage(
+            result.match
+              ? `Cont în aplicație: ${result.match.name || result.match.email}. Rezervarea se asociază automat.`
+              : "",
+          );
+        })
+        .catch((e) => {
+          if (version === lookupVersion.current)
+            setMatchMessage(e instanceof Error ? e.message : "Căutarea a eșuat.");
+        })
+        .finally(() => {
+          if (version === lookupVersion.current) setSearching(false);
+        });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [values.customerDetails?.email, current]);
+  async function chooseClient(client: LoyaltyRecord) {
+    const history = await staffRequest<Page<BookingRecord>>(
+      `/admin/customers/${client.id}/bookings?limit=1`,
+    );
+    const next = prefillBookingFromCustomer(client, history.items[0]);
+    next.arrival = values.arrival;
+    next.departure = values.departure;
+    const linked = !!client.ownerUid && client.id === `guest_${client.ownerUid}`;
+    pinned.current = true;
+    ++lookupVersion.current;
+    setValues(next);
+    setClientQuery("");
+    setSuggestions([]);
+    setSelectedCustomerId(linked ? "" : client.id);
+    if (linked && client.email) {
+      const result = await staffRequest<{ match: GuestMatch | null }>(
+        "/admin/customer-match",
+        "POST",
+        { email: client.email },
+      );
+      setMatch(result.match);
+      setLinkedUid(result.match?.uid === client.ownerUid ? result.match.uid : "");
+      setMatchMessage(
+        result.match
+          ? `Cont în aplicație: ${result.match.name || client.email}.`
+          : `${client.name} · ${client.email}`,
+      );
+    } else {
+      setMatch(null);
+      setLinkedUid("");
+      setMatchMessage(`${client.name} · ${client.email || client.phone}`);
+    }
+  }
+  function clearClient() {
+    pinned.current = false;
+    ++lookupVersion.current;
+    setSelectedCustomerId("");
+    setLinkedUid("");
+    setMatch(null);
+    setMatchMessage("");
+    setSuggestions([]);
+    setClientQuery("");
+    setValues((old) => ({
+      ...old,
+      name: "",
+      phone: "",
+      licensePlate: "",
+      flight: "",
+      customerDetails: emptyDetails(),
+    }));
   }
   const audit = useAdminResource<Page<AuditRecord>>(
     current
@@ -1100,9 +1357,10 @@ function BookingEditor({
     setError("");
     setOverCapacity(false);
     try {
-      if (action === "edit" && !validPlate(values.licensePlate)) throw new Error(plateError);
+      if ((action === "edit" || !current) && !validPlate(values.licensePlate)) throw new Error(plateError);
       const formatted = { ...values, licensePlate: formatPlate(values.licensePlate) };
-      if (action === "edit" && values.customerDetails) {
+      if (!current || action === "edit") {
+        if (!values.customerDetails) throw new Error("Completează datele clientului, inclusiv emailul.");
         const message = Object.values(detailErrors(values.customerDetails))[0];
         if (message) throw new Error(message);
       }
@@ -1132,7 +1390,11 @@ function BookingEditor({
             }
           : {
               ...formatted,
-              ...(linkedUid ? {linkedGuestUid: linkedUid, configRevision: match?.configRevision} : {}),
+              ...(linkedUid
+                ? { linkedGuestUid: linkedUid, configRevision: match?.configRevision }
+                : selectedCustomerId
+                  ? { customerId: selectedCustomerId }
+                  : {}),
               ...(manualTotal !== ""
                 ? {
                     manualTotalBani: Math.round(Number(manualTotal) * 100),
@@ -1240,6 +1502,42 @@ function BookingEditor({
             }}
           >
             <div className="booking-entry-main">
+              {!current && (
+                <div className="client-suggest">
+                  <label>
+                    Client existent
+                    <input
+                      value={clientQuery}
+                      onChange={(e) => setClientQuery(e.target.value)}
+                      placeholder="Nume, telefon sau email"
+                      autoComplete="off"
+                    />
+                  </label>
+                  {suggestions.length > 0 && (
+                    <ul className="client-suggest-list">
+                      {suggestions.map((client) => (
+                        <li key={client.id}>
+                          <button type="button" onClick={() => void chooseClient(client)}>
+                            <strong>{client.name || "Client fără nume"}</strong>
+                            <small>
+                              {client.email || "—"} · {client.phone}
+                              {client.ownerUid ? " · În aplicație" : ""}
+                            </small>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {(selectedCustomerId || linkedUid) && (
+                    <p className="client-chip" role="status">
+                      <span>{matchMessage}</span>
+                      <button type="button" className="button secondary" onClick={clearClient}>
+                        Client nou
+                      </button>
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="form-grid">
                 {(
                   [
@@ -1299,22 +1597,20 @@ function BookingEditor({
             </div>
             {values.customerDetails ? (
               <CustomerDetailsForm
-                emailAction={!current && values.customerDetails && (process.env.NODE_ENV === "development" || process.env.NEXT_PUBLIC_GUEST_LINK_ENABLED === "true") && (
-                <div>
-                  <button type="button" className="button secondary" disabled={busy || searching || !values.customerDetails.email.trim() || !!linkedUid} onClick={() => void lookupGuest()}>Caută client în aplicație</button>
-                  {match && <div>
-                    <p>{match.name} · {match.email}</p>
-                    {linkedUid && <p role="status">Client asociat. {match.loyalty}</p>}
-                    <button type="button" className="button secondary" disabled={busy} onClick={() => { setLinkedUid(linkedUid ? "" : match.uid); setLinkNeedsReview(false); setMatchMessage(""); if (linkedUid) setMatch(null); }}>{linkedUid ? "Elimină asocierea" : "Asociază clientul"}</button>
-                  </div>}
-                  {matchMessage && <p role="status">{matchMessage}</p>}
-                </div>
-              )}
+                emailAction={!current && (matchMessage || searching) ? (
+                  <p role="status">{searching ? "Se caută contul…" : matchMessage}</p>
+                ) : undefined}
                 value={values.customerDetails}
                 onChange={(customerDetails) => {
                   if (customerDetails.email !== values.customerDetails?.email) {
+                    pinned.current = false;
                     ++lookupVersion.current;
-                    setLinkedUid(""); setMatch(null); setMatchMessage(""); setSearching(false); setLinkNeedsReview(false);
+                    setLinkedUid("");
+                    setSelectedCustomerId("");
+                    setMatch(null);
+                    setMatchMessage("");
+                    setSearching(false);
+                    setLinkNeedsReview(false);
                   }
                   setValues({
                     ...values,
@@ -1963,11 +2259,13 @@ function CustomerEditor({
   onClose,
   onSaved,
   onOpen,
+  onBook,
 }: {
   customer: LoyaltyRecord;
   onClose: () => void;
   onSaved: (c: LoyaltyRecord) => void;
   onOpen: (id: string) => void;
+  onBook: (customer: LoyaltyRecord) => void;
 }) {
   const dialog = useModal(),
     command = useCommand(),
@@ -2030,8 +2328,8 @@ function CustomerEditor({
         <div>
           <h2 id="customer-title">{customer.name}</h2>
           <p>
-            {customer.phone} · {customer.freeDays?.points ?? customer.points}{" "}
-            puncte
+            {customer.email || "fără email"} · {customer.phone} ·{" "}
+            {customer.freeDays?.points ?? customer.points} puncte
           </p>
         </div>
         <button className="icon-button" aria-label="Închide" onClick={onClose}>
@@ -2039,6 +2337,9 @@ function CustomerEditor({
         </button>
       </div>
       <div className="dialog-body detail-sections">
+        <button type="button" className="button primary" onClick={() => onBook(customer)}>
+          Adaugă rezervare
+        </button>
         {customer.freeDays && (
           <p>
             Progres: {customer.freeDays.progress} · Zile disponibile:{" "}

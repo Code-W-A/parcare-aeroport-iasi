@@ -8,6 +8,7 @@ import {
   configSchema,
   emptyCustomer,
   inputSchema,
+  staffInputSchema,
   iso,
   localTime,
   normalize,
@@ -250,7 +251,7 @@ export function commerceRouter() {
     "/admin/bookings",
     route(async (req, res) => {
       const staff = await staffSession(req);
-      const input = inputSchema
+      const input = staffInputSchema
         .extend({
           manualTotalBani: z.number().int().min(0).max(100_000_000).optional(),
           reason: z.string().trim().max(500).optional(),
@@ -342,7 +343,7 @@ export function commerceRouter() {
       const staff = await staffSession(req);
       const input = actionSchema
         .extend({
-          details: inputSchema.strict(),
+          details: staffInputSchema.strict(),
           manualTotalBani: z.number().int().min(0).max(100_000_000).optional(),
           allowOverCapacity: z.boolean().optional(),
         })
@@ -388,6 +389,38 @@ export function commerceRouter() {
         );
       }),
     );
+  router.get(
+    "/admin/customer-lookup",
+    route(async (req, res) => {
+      await staffSession(req);
+      const search = normalize(String(req.query.search || ""));
+      let q: FirebaseFirestore.Query = db().collection("customers");
+      if (search) {
+        if (search.length < 2)
+          throw new ApiError(
+            400,
+            "VALIDATION_ERROR",
+            "Introdu minimum 2 caractere.",
+          );
+        q = q.where("searchPrefixes", "array-contains", search.slice(0, 24));
+      }
+      res.json(
+        await page(
+          q,
+          req.query,
+          ["customer-lookup", search],
+          "name",
+          "asc",
+          false,
+          (docId, data) => {
+            const { searchPrefixes, ...rest } = data;
+            return { ...rest, id: docId };
+          },
+          20,
+        ),
+      );
+    }),
+  );
   router.get(
     "/admin/customers",
     route(async (req, res) => {

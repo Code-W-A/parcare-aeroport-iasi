@@ -59,6 +59,16 @@ export function commandRef(
     );
   return db().doc(`idempotency/${hash([actor, scope, key])}`);
 }
+async function customerIdForGuest(uid: string) {
+  const guestId = `guest_${uid}`;
+  const owned = await db()
+    .collection("customers")
+    .where("ownerUid", "==", uid)
+    .limit(2)
+    .get();
+  if (owned.empty || owned.docs.some((doc) => doc.id === guestId)) return guestId;
+  return owned.size === 1 ? owned.docs[0].id : guestId;
+}
 export async function quoteFor(
   uid: string,
   input: {
@@ -70,7 +80,7 @@ export async function quoteFor(
 ): Promise<Quote> {
   const [config, customerSnap] = await Promise.all([
     getConfig(),
-    db().doc(`customers/guest_${uid}`).get(),
+    db().doc(`customers/${await customerIdForGuest(uid)}`).get(),
   ]);
   const customer = customerSnap.data() as LoyaltyRecord | undefined;
   if (config.loyaltyVersion === 2) {
@@ -421,19 +431,55 @@ export async function createBooking(
       );
     if (guest && !profile?.exists)
       throw new ApiError(409, "CONFLICT", "Completează întâi profilul guest.");
-    const linked = !guest && input.linkedGuestUid
-      ? await matchingGuest(tx, input.customerDetails?.email.trim().toLowerCase() || "") : null;
+    const contactEmail = input.customerDetails?.email?.toLowerCase().trim() || "";
+    let linked = !guest && input.linkedGuestUid
+      ? await matchingGuest(tx, contactEmail) : null;
     if (input.linkedGuestUid && (!linked || linked.id !== input.linkedGuestUid || input.customerId))
       throw new ApiError(409, "CONFLICT", "Asocierea nu mai este validă. Caută din nou clientul.");
+    let guestCustomerId = `guest_${actor}`;
+    let emailCustomerId = "";
+    if (guest) {
+      const owned = await tx.get(
+        db().collection("customers").where("ownerUid", "==", actor).limit(2),
+      );
+      const exact = owned.docs.find((doc) => doc.id === guestCustomerId);
+      if (!exact && owned.size === 1) guestCustomerId = owned.docs[0].id;
+      else if (!exact && owned.size > 1)
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "Contul are mai mulți clienți. Contactează operatorul.",
+        );
+    } else if (!input.linkedGuestUid && !input.customerId && contactEmail) {
+      const matches = await tx.get(
+        db().collection("customers").where("email", "==", contactEmail).limit(2),
+      );
+      if (matches.size > 1)
+        throw new ApiError(
+          409,
+          "CONFLICT",
+          "Există mai mulți clienți cu acest email. Alege clientul din listă.",
+        );
+      if (matches.size === 1) {
+        emailCustomerId = matches.docs[0].id;
+        const owner = matches.docs[0].get("ownerUid") as string | null;
+        if (owner) {
+          const profileMatch = await matchingGuest(tx, contactEmail);
+          if (profileMatch?.id === owner) linked = profileMatch;
+        }
+      }
+    }
     const customerId = guest
-      ? `guest_${actor}`
-      : linked ? `guest_${linked.id}` : input.customerId || `manual_${hash(input.phone.replace(/\D/g, ""))}`;
+      ? guestCustomerId
+      : input.linkedGuestUid
+        ? `guest_${linked!.id}`
+        : input.customerId || emailCustomerId || `manual_${hash(input.phone.replace(/\D/g, ""))}`;
     const [configSnap, customerSnap] = await tx.getAll(
       configRef(),
       db().doc(`customers/${customerId}`),
     );
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
-    if (linked && input.configRevision !== config.revision)
+    if (input.linkedGuestUid && linked && input.configRevision !== config.revision)
       throw new ApiError(409, "CONFLICT", "Setările au fost modificate. Caută din nou clientul.");
     if (guest && !config.requestsEnabled)
       throw new ApiError(
@@ -454,7 +500,7 @@ export async function createBooking(
         customerId,
         input,
         guest ? actor : linked?.id || null,
-        linked?.get("email") || profile?.get("email") || "",
+        linked?.get("email") || profile?.get("email") || contactEmail,
       )) as LoyaltyRecord;
     if (guest) {
       if (
@@ -483,7 +529,6 @@ export async function createBooking(
       input.paymentMethod === "online"
         ? config.onlineDiscountPercent || 0
         : config.atParkingDiscountPercent || 0;
-    const contactEmail = input.customerDetails?.email?.toLowerCase().trim();
     let emailChanged = false;
     let nextIdentity: FirebaseFirestore.DocumentReference | undefined,
       oldIdentity: FirebaseFirestore.DocumentReference | undefined;
@@ -638,6 +683,7 @@ export async function createBooking(
       ...(v2 ? initializeFreeDays(customer) : customer),
       name: input.name,
       phone: input.phone,
+      ...(contactEmail ? { email: contactEmail } : {}),
       revision: customer.revision + 1,
       reservationCount: customer.reservationCount + (guest ? 0 : 1),
       ...(useBenefit
@@ -981,7 +1027,15 @@ export async function mutateBooking(
         next.licensePlate,
         next.code,
       );
-      if (!guestEdit) nextCustomer = { ...nextCustomer, name: next.name, phone: next.phone };
+      if (!guestEdit) {
+        const email = details.customerDetails?.email?.toLowerCase().trim();
+        nextCustomer = {
+          ...nextCustomer,
+          name: next.name,
+          phone: next.phone,
+          ...(email ? { email } : {}),
+        };
+      }
     } else if (action === "confirm") {
       if (old.bookingStatus === "pending_payment")
         throw new ApiError(409, "CONFLICT", "Rezervarea online se confirmă după plată.");

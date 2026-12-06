@@ -100,6 +100,7 @@ add(
   ],
   ["searchPrefixes"],
 );
+add("customers", [], [["name", "ASCENDING"]], ["searchPrefixes"]);
 add("movements", ["active"], [["scheduledAt", "ASCENDING"]]);
 add("movements", ["active", "kind"], [["scheduledAt", "ASCENDING"]]);
 add("jobs", ["status"], [["dueAt", "ASCENDING"]]);

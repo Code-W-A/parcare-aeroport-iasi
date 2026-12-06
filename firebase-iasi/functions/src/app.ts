@@ -287,14 +287,62 @@ export function createApp() {
           };
         }
         const uid = randomUUID();
+        const customers = await tx.get(
+          db.collection("customers").where("email", "==", normalized).limit(5),
+        );
+        const unowned = customers.docs.filter((doc) => !doc.get("ownerUid"));
+        const claim = unowned.length === 1 ? unowned[0] : null;
+        const bookings = claim
+          ? await tx.get(
+              db
+                .collection("bookings")
+                .where("customerId", "==", claim.id)
+                .limit(40),
+            )
+          : null;
+        const latest = bookings?.docs
+          .slice()
+          .sort(
+            (a, b) =>
+              (b.get("arrivalAt")?.toMillis?.() || 0) -
+              (a.get("arrivalAt")?.toMillis?.() || 0),
+          )[0];
+        const rawDetails = latest?.get("customerDetails");
+        const details = rawDetails
+          ? {
+              ...emptyDetails(latest?.get("name") || "", normalized),
+              ...rawDetails,
+              email: normalized,
+            }
+          : null;
+        const plate = latest?.get("licensePlate") || "";
+        const car =
+          details?.carModel && plate
+            ? {
+                id: randomUUID(),
+                plate: formatPlate(plate),
+                model: String(details.carModel),
+                type: String(details.carType || "Standard"),
+              }
+            : null;
         const created = {
           email: normalized,
           verifiedEmail: normalized,
           phone: input.phone,
           uid,
           kind: "guest",
-          name: "",
-          licensePlate: "",
+          name: latest?.get("name") || claim?.get("name") || "",
+          firstName: details?.firstName || "",
+          lastName: details?.lastName || "",
+          licensePlate: plate,
+          cars: car ? [car] : [],
+          preferredCarId: car?.id || null,
+          lastUsedCarId: car?.id || null,
+          lastPersons: details?.numberOfPersons || 1,
+          savedBilling:
+            details?.address && details?.country && details?.billingType
+              ? billingOnly(details)
+              : null,
           revision: 1,
           sessionHash: hash,
           createdAt: Timestamp.now(),
@@ -303,6 +351,17 @@ export function createApp() {
         tx.create(db.doc(`users/${uid}`), created);
         tx.create(identity, { uid });
         tx.set(db.doc(`guestSessions/${hash}`), { uid });
+        if (claim) {
+          tx.update(claim.ref, { ownerUid: uid });
+          tx.set(db.doc(`users/${uid}/meta/loyalty`), {
+            ...claim.data(),
+            id: claim.id,
+            ownerUid: uid,
+          });
+          bookings?.docs.forEach((booking) =>
+            tx.update(booking.ref, { ownerUid: uid }),
+          );
+        }
         return { uid, data: created };
       });
       res.json({

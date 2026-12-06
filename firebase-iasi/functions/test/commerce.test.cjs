@@ -47,7 +47,44 @@ async function identity(email, role) {
   assert.equal(response.status, 200);
   return { uid: body.localId, token: body.idToken };
 }
+function staffDetails(name = "Ana Ionescu", email = `staff-${randomUUID()}@example.com`) {
+  const { emptyDetails } = require("../lib/booking-details");
+  return {
+    ...emptyDetails(name, email),
+    carModel: "Dacia",
+    carType: "Standard",
+    address: "Strada Test 1",
+    county: "Iași",
+    city: "Iași",
+  };
+}
+function prepareStaffBody(method, path, body) {
+  if (!body || typeof body !== "object" || body.omitCustomerDetails) {
+    if (body?.omitCustomerDetails) {
+      const { omitCustomerDetails, ...rest } = body;
+      return rest;
+    }
+    return body;
+  }
+  if (method === "POST" && path === "/v1/admin/bookings" && !body.customerDetails)
+    return { ...body, customerDetails: staffDetails(body.name) };
+  if (
+    method === "PATCH" &&
+    /^\/v1\/admin\/bookings\/[^/]+$/.test(path) &&
+    body.details &&
+    !body.details.customerDetails
+  )
+    return {
+      ...body,
+      details: {
+        ...body.details,
+        customerDetails: staffDetails(body.details.name),
+      },
+    };
+  return body;
+}
 async function call(method, path, user, body, idem = key()) {
+  const payload = prepareStaffBody(method, path, body);
   const r = await fetch(base + path, {
     method,
     headers: {
@@ -57,7 +94,7 @@ async function call(method, path, user, body, idem = key()) {
         : {}),
       "Idempotency-Key": idem,
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   return { status: r.status, body: await r.json() };
 }
@@ -679,7 +716,7 @@ test('complete contact, transfer and billing persist in API, lists and admin edi
   const afterEdit = await call('GET', '/v1/bookings/' + second.body.booking.id, owner);
   assert.equal(afterEdit.body.booking.customerDetails.numberOfPersons, 5);
   assert.equal(afterEdit.body.booking.customerDetails.orderNotes, 'Actualizat');
-  const legacy = await call('PATCH', '/v1/admin/bookings/' + second.body.booking.id, staff, { expectedRevision: edited.body.booking.revision, reason: 'Editare veche', details: input });
+  const legacy = await call('PATCH', '/v1/admin/bookings/' + second.body.booking.id, staff, { expectedRevision: edited.body.booking.revision, reason: 'Editare veche', details: { ...input, customerDetails: edited.body.booking.customerDetails } });
   assert.equal(legacy.status, 200);
   assert.equal(legacy.body.booking.customerDetails.numberOfPersons, 5);
   const third = await create(details, false);
@@ -1132,4 +1169,85 @@ test("admin can confirm a stay that fills every day, guests cannot", async () =>
   assert.equal(preview.status, 409, JSON.stringify(preview.body));
   assert.match(preview.body.message, /Nu sunt locuri disponibile/);
   await settings.update({ capacity: 100 });
+});
+
+test("manual bookings require an email, reuse the client and the same email claims the app profile", async () => {
+  const rejected = await call("POST", "/v1/admin/bookings", staff, {
+    ...input,
+    phone: "0700888777",
+    arrival: day(240) + "T10:00",
+    departure: day(241) + "T10:00",
+    omitCustomerDetails: true,
+  });
+  assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
+  const email = "operator-client@example.com";
+  const details = staffDetails("Maria Popescu", email);
+  const created = await call("POST", "/v1/admin/bookings", staff, {
+    ...input,
+    name: "Maria Popescu",
+    phone: "0700888777",
+    licensePlate: "IS 44 MAR",
+    arrival: day(242) + "T10:00",
+    departure: day(243) + "T10:00",
+    customerDetails: details,
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  assert.equal(created.body.loyalty.email, email);
+  assert.equal(created.body.booking.ownerUid, null);
+  const again = await call("POST", "/v1/admin/bookings", staff, {
+    ...input,
+    name: "Maria Popescu",
+    phone: "0700888666",
+    licensePlate: "IS 45 MAR",
+    arrival: day(244) + "T10:00",
+    departure: day(245) + "T10:00",
+    customerDetails: details,
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.booking.customerId, created.body.booking.customerId);
+  const found = await call(
+    "GET",
+    "/v1/admin/customer-lookup?search=" + encodeURIComponent(email),
+    staff,
+  );
+  assert.equal(found.status, 200, JSON.stringify(found.body));
+  assert.ok(found.body.items.some((item) => item.id === created.body.booking.customerId));
+  const session = await call("POST", "/v1/guest/session", null, {
+    email,
+    phone: "0700888777",
+  });
+  assert.equal(session.status, 200, JSON.stringify(session.body));
+  assert.equal(session.body.profile.email, email);
+  assert.equal(session.body.profile.firstName, "Maria");
+  assert.equal(session.body.profile.licensePlate, "IS 45 MAR");
+  assert.equal(session.body.profile.cars[0].model, "Dacia");
+  const owner = {
+    uid: session.body.profile.uid,
+    token: session.body.sessionToken,
+    guest: true,
+  };
+  const mine = await call("GET", "/v1/bookings?tab=upcoming", owner);
+  assert.equal(mine.status, 200, JSON.stringify(mine.body));
+  assert.ok(mine.body.items.some((item) => item.id === again.body.booking.id));
+  const quote = (
+    await call("POST", "/v1/quotes", owner, {
+      arrival: day(246) + "T10:00",
+      departure: day(247) + "T10:00",
+      applyBenefit: false,
+    })
+  ).body.quote;
+  const requested = await call("POST", "/v1/bookings/requests", owner, {
+    ...input,
+    name: "Maria Popescu",
+    phone: "0700888777",
+    licensePlate: "IS 46 MAR",
+    arrival: quote.arrival,
+    departure: quote.departure,
+    customerDetails: details,
+    configRevision: quote.configRevision,
+    benefitRevision: quote.benefitRevision,
+    expiresAt: quote.expiresAt,
+  });
+  assert.equal(requested.status, 200, JSON.stringify(requested.body));
+  assert.equal(requested.body.booking.customerId, created.body.booking.customerId);
 });
