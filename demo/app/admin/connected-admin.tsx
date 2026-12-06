@@ -851,7 +851,7 @@ export function ConnectedAdmin({
                   className="button secondary"
                   onClick={() =>
                     void run(async () => {
-                      await staffRequest("/notifications/read-all", "POST");
+                      await staffRequest("/admin/notifications/read-all", "POST");
                       invalidateAdmin(["/notifications"]);
                     })
                   }
@@ -866,7 +866,7 @@ export function ConnectedAdmin({
                     onClick={() =>
                       void run(async () => {
                         await staffRequest(
-                          `/notifications/${n.id}/read`,
+                          `/admin/notifications/${n.id}/read`,
                           "POST",
                         );
                         const result = await staffRequest<{

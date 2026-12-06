@@ -597,6 +597,22 @@ export function commerceRouter() {
       res.end();
     }),
   );
+  router.post(
+    "/admin/notifications/read-all",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      res.json({ meta: await readNotification(staff.uid) });
+    }),
+  );
+  router.post(
+    "/admin/notifications/:id/read",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      res.json({
+        meta: await readNotification(staff.uid, id(req.params.id)),
+      });
+    }),
+  );
   router.get(
     "/notifications/meta",
     route(async (req, res) => {

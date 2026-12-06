@@ -579,6 +579,7 @@ test('guest inbox uses the local session and staff tokens are rejected',async()=
  assert.equal((await call('GET','/v1/notifications',guest)).status,200);
  for(const route of ['/v1/notifications/meta','/v1/notifications'])assert.equal((await call('GET',route,operator)).status,401);
  assert.equal((await call('POST','/v1/notifications/read-all',operator,{})).status,401);
+ assert.equal((await call('POST','/v1/admin/notifications/read-all',staff,{})).status,200);
 });
 
 
