@@ -743,11 +743,16 @@ test('saved cars are owner scoped, revisioned, deduplicated; billing clear is ex
  const q=(await call('POST','/v1/quotes',owner,{arrival:input.arrival,departure:input.departure,applyBenefit:false})).body.quote;
  const booked=await call('POST','/v1/bookings/requests',owner,{...input,licensePlate:'IS 22 ABC',savedCarId:'two',customerDetails:details,saveBilling:false,configRevision:q.configRevision,benefitRevision:q.benefitRevision,expiresAt:q.expiresAt});assert.equal(booked.status,200,JSON.stringify(booked.body));p=booked.body.profile;
  assert.equal(p.email,'book@example.com');assert.equal(p.lastPersons,4);assert.equal(p.savedBilling.address,'Strada 1');
- const changed=await call('POST','/v1/me/cars',owner,{action:'save',id:'two',car:{...car,plate:'IS 33 ABC',model:'Ford'},expectedRevision:p.revision});p=changed.body.profile;
- assert.equal((await call('GET','/v1/bookings/'+booked.body.booking.id,owner)).body.booking.customerDetails.carModel,'Dacia');
- const deleted=await call('POST','/v1/me/cars',owner,{action:'remove',id:'two',expectedRevision:p.revision});p=deleted.body.profile;assert.equal(p.cars.length,1);assert.equal(p.preferredCarId,'one');
- const cleared=await call('PATCH','/v1/me',owner,{savedBilling:null,expectedRevision:p.revision});assert.equal(cleared.status,200);assert.equal(cleared.body.profile.savedBilling,null);
- const original=(await call('GET','/v1/admin/bookings/'+booked.body.booking.id,staff)).body.booking;assert.equal(original.customerDetails.address,'Strada 1');assert.equal(original.licensePlate,'IS 22 ABC');
+  const vehicles=await call('GET','/v1/admin/customers/guest_'+owner.uid+'/vehicles',staff);
+  assert.equal(vehicles.status,200,JSON.stringify(vehicles.body));
+  assert.equal(vehicles.body.source,'app');
+  assert.ok(vehicles.body.vehicles.some(v=>v.plate==='IS 22 ABC'));
+  assert.equal((await call('GET','/v1/admin/customers/manual_missing/vehicles',staff)).status,404);
+  const changed=await call('POST','/v1/me/cars',owner,{action:'save',id:'two',car:{...car,plate:'IS 33 ABC',model:'Ford'},expectedRevision:p.revision});p=changed.body.profile;
+  assert.equal((await call('GET','/v1/bookings/'+booked.body.booking.id,owner)).body.booking.customerDetails.carModel,'Dacia');
+  const deleted=await call('POST','/v1/me/cars',owner,{action:'remove',id:'two',expectedRevision:p.revision});p=deleted.body.profile;assert.equal(p.cars.length,1);assert.equal(p.preferredCarId,'one');
+  const cleared=await call('PATCH','/v1/me',owner,{savedBilling:null,expectedRevision:p.revision});assert.equal(cleared.status,200);assert.equal(cleared.body.profile.savedBilling,null);
+  const original=(await call('GET','/v1/admin/bookings/'+booked.body.booking.id,staff)).body.booking;assert.equal(original.customerDetails.address,'Strada 1');assert.equal(original.licensePlate,'IS 22 ABC');
 });
 
 test("availability peak, adjacent periods, normalized plates, concurrent last place and cancellation lifecycle", async()=>{

@@ -260,4 +260,36 @@ input[aria-invalid="true"] { border-color: #a02636; }
 @media (min-width: 1000px) {
   .booking-entry { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; column-gap: 24px; }
   .booking-entry > .actions { grid-column: 1 / -1; }
+  .customer-editor { width: min(1440px, calc(100vw - 40px)); }
+  .customer-editor-layout {
+    display: grid;
+    grid-template-columns: minmax(300px, 1.1fr) minmax(240px, 1fr) minmax(240px, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+  .customer-editor-main { display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .dialog-scroll-panel { min-width: 0; max-height: min(70vh, 560px); }
+  .dialog-scroll-panel > h3 {
+    position: sticky;
+    top: 0;
+    margin: 0;
+    padding-bottom: 8px;
+    background: var(--surface);
+    z-index: 1;
+  }
 }
+.customer-editor-layout { display: grid; gap: 16px; }
+.customer-editor-main { display: grid; gap: 14px; }
+.dialog-scroll-panel {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  max-height: min(50vh, 400px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.car-picker { display: grid; gap: 8px; }
+.car-picker-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.car-picker-options button[aria-pressed="true"] { background: var(--navy); color: #fff; border-color: var(--navy); }

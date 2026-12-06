@@ -1,5 +1,5 @@
 "use client";
-import { formatPlate, validPlate, plateError } from "../../lib/license-plate";
+import { formatPlate, plateKey, validPlate, plateError } from "../../lib/license-plate";
 import {
   CustomerDetailsForm,
   CustomerDetailsReadOnly,
@@ -26,6 +26,7 @@ import type {
   BookingRecord,
   LoyaltyRecord,
   Page,
+  SavedCar,
   ReportMovement,
   StaffSession,
 } from "../../lib/foundation-contracts";
@@ -211,7 +212,7 @@ export function ConnectedAdmin({
   }, [clientQuery, clientSearch]);
   const directory = useAdminResource<Page<LoyaltyRecord>>(
     section === "clients"
-      ? `/admin/customer-lookup?search=${encodeURIComponent(clientQuery)}&cursor=${encodeURIComponent(clientCursor)}`
+      ? `/admin/customers?directory=true&search=${encodeURIComponent(clientQuery)}&cursor=${encodeURIComponent(clientCursor)}`
       : null,
   );
   useEffect(() => {
@@ -1045,7 +1046,6 @@ export function ConnectedAdmin({
             invalidateAdmin([
               "/admin/bookings",
               "/admin/customers",
-              "/admin/customer-lookup",
               "/admin/reports",
             ]);
           }}
@@ -1082,7 +1082,7 @@ export function ConnectedAdmin({
               old.map((item) => (item.id === c.id ? c : item)),
             );
             toast.show("Fidelizarea clientului a fost actualizată.");
-            invalidateAdmin(["/admin/customers", "/admin/customer-lookup"]);
+            invalidateAdmin(["/admin/customers"]);
           }}
           onOpen={(id) => {
             setClientRecord(null);
@@ -1212,6 +1212,9 @@ function BookingEditor({
   const [searching, setSearching] = useState(false);
   const lookupVersion = useRef(0);
   const [manualTotal, setManualTotal] = useState("");
+  const [clientVehicles, setClientVehicles] = useState<SavedCar[]>([]);
+  const [carMode, setCarMode] = useState<"saved" | "new">("new");
+  const [selectedCarId, setSelectedCarId] = useState("");
   const [values, setValues] = useState<BookingInput>(() =>
     booking
       ? {
@@ -1246,7 +1249,7 @@ function BookingEditor({
     }
     const timer = setTimeout(() => {
       void staffRequest<Page<LoyaltyRecord>>(
-        `/admin/customer-lookup?search=${encodeURIComponent(term)}&limit=8`,
+        `/admin/customers?directory=true&search=${encodeURIComponent(term)}&limit=8`,
       )
         .then((page) => setSuggestions(page.items))
         .catch(() => setSuggestions([]));
@@ -1286,6 +1289,90 @@ function BookingEditor({
     }, 400);
     return () => clearTimeout(timer);
   }, [values.customerDetails?.email, current]);
+  function pickCar(car: SavedCar, appCar: boolean) {
+    const historyCar = car.id.startsWith("history-");
+    setCarMode(appCar && !historyCar ? "saved" : "new");
+    setSelectedCarId(appCar && !historyCar ? car.id : "");
+    setValues((old) => ({
+      ...old,
+      licensePlate: car.plate,
+      ...(appCar && !historyCar
+        ? { savedCarId: car.id }
+        : { savedCarId: undefined }),
+      ...(old.customerDetails
+        ? {
+            customerDetails: {
+              ...old.customerDetails,
+              carModel: car.model,
+              carType: car.type,
+            },
+          }
+        : {}),
+    }));
+  }
+  async function loadClientVehicles(
+    clientId: string,
+    seedPlate?: string,
+  ) {
+    const app = await staffRequest<{ vehicles: SavedCar[]; source: "app" | "none" }>(
+      `/admin/customers/${clientId}/vehicles`,
+    );
+    let list = app.vehicles;
+    if (!list.length) {
+      const history = await staffRequest<Page<BookingRecord>>(
+        `/admin/customers/${clientId}/bookings?limit=20`,
+      );
+      const seen = new Set<string>();
+      for (const row of history.items) {
+        const key = plateKey(row.licensePlate);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        list = [
+          ...list,
+          {
+            id: `history-${key}`,
+            plate: row.licensePlate,
+            model: row.customerDetails?.carModel || "",
+            type: row.customerDetails?.carType || "",
+          },
+        ];
+      }
+    }
+    setClientVehicles(list);
+    const match = seedPlate
+      ? list.find((car) => plateKey(car.plate) === plateKey(seedPlate))
+      : null;
+    if (match)
+      pickCar(
+        match,
+        app.source === "app" && !match.id.startsWith("history-"),
+      );
+    else if (list.length)
+      pickCar(
+        list[0],
+        app.source === "app" && !list[0].id.startsWith("history-"),
+      );
+    else {
+      setCarMode("new");
+      setSelectedCarId("");
+    }
+  }
+  useEffect(() => {
+    if (current || !preset) return;
+    const clientId = preset.linkedGuestUid
+      ? `guest_${preset.linkedGuestUid}`
+      : preset.customerId;
+    if (!clientId) return;
+    void loadClientVehicles(clientId, preset.values.licensePlate).catch(() => {
+      setClientVehicles([]);
+      setCarMode("new");
+    });
+  }, [
+    current,
+    preset?.customerId,
+    preset?.linkedGuestUid,
+    preset?.values.licensePlate,
+  ]);
   async function chooseClient(client: LoyaltyRecord) {
     const history = await staffRequest<Page<BookingRecord>>(
       `/admin/customers/${client.id}/bookings?limit=1`,
@@ -1318,6 +1405,14 @@ function BookingEditor({
       setLinkedUid("");
       setMatchMessage(`${client.name} · ${client.email || client.phone}`);
     }
+    const clientId = linked ? `guest_${client.ownerUid}` : client.id;
+    try {
+      await loadClientVehicles(clientId, next.licensePlate);
+    } catch {
+      setClientVehicles([]);
+      setCarMode("new");
+      setSelectedCarId("");
+    }
   }
   function clearClient() {
     pinned.current = false;
@@ -1328,12 +1423,16 @@ function BookingEditor({
     setMatchMessage("");
     setSuggestions([]);
     setClientQuery("");
+    setClientVehicles([]);
+    setCarMode("new");
+    setSelectedCarId("");
     setValues((old) => ({
       ...old,
       name: "",
       phone: "",
       licensePlate: "",
       flight: "",
+      savedCarId: undefined,
       customerDetails: emptyDetails(),
     }));
   }
@@ -1538,6 +1637,71 @@ function BookingEditor({
                   )}
                 </div>
               )}
+              {!current && (selectedCustomerId || linkedUid) && (
+                <div className="car-picker">
+                  <span>Mașină</span>
+                  <div className="car-picker-options">
+                    {clientVehicles.map((car) => (
+                      <button
+                        key={car.id}
+                        type="button"
+                        className="button secondary"
+                        aria-pressed={
+                          carMode === "saved" && selectedCarId === car.id
+                        }
+                        onClick={() =>
+                          pickCar(
+                            car,
+                            !!linkedUid && !car.id.startsWith("history-"),
+                          )
+                        }
+                      >
+                        {car.plate} · {car.model || "—"} · {car.type || "—"}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="button secondary"
+                      aria-pressed={carMode === "new"}
+                      onClick={() => {
+                        setCarMode("new");
+                        setSelectedCarId("");
+                        setValues((old) => ({
+                          ...old,
+                          savedCarId: undefined,
+                          licensePlate: "",
+                        }));
+                      }}
+                    >
+                      Mașină nouă
+                    </button>
+                  </div>
+                  {(carMode === "new" || !clientVehicles.length) && (
+                    <label>
+                      Număr auto
+                      <input
+                        type="text"
+                        required
+                        value={values.licensePlate}
+                        disabled={busy}
+                        onBlur={() =>
+                          setValues((old) => ({
+                            ...old,
+                            licensePlate: formatPlate(old.licensePlate),
+                          }))
+                        }
+                        onChange={(e) =>
+                          setValues({
+                            ...values,
+                            licensePlate: e.target.value,
+                            savedCarId: undefined,
+                          })
+                        }
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
               <div className="form-grid">
                 {(
                   [
@@ -1548,7 +1712,13 @@ function BookingEditor({
                     ["arrival", "Sosire programată", "datetime-local"],
                     ["departure", "Plecare programată", "datetime-local"],
                   ] as const
-                ).map(([key, label, type]) => (
+                )
+                  .filter(
+                    ([key]) =>
+                      key !== "licensePlate" ||
+                      !!(current || (!selectedCustomerId && !linkedUid)),
+                  )
+                  .map(([key, label, type]) => (
                   <label key={key}>
                     {label}
                     <input
@@ -2320,7 +2490,7 @@ function CustomerEditor({
   return (
     <dialog
       ref={dialog}
-      className="booking-dialog"
+      className="booking-dialog customer-editor"
       aria-labelledby="customer-title"
       onCancel={onClose}
     >
@@ -2336,7 +2506,8 @@ function CustomerEditor({
           <X />
         </button>
       </div>
-      <div className="dialog-body detail-sections">
+      <div className="dialog-body customer-editor-layout">
+        <div className="customer-editor-main">
         <button type="button" className="button primary" onClick={() => onBook(customer)}>
           Adaugă rezervare
         </button>
@@ -2432,8 +2603,10 @@ function CustomerEditor({
             Salvează ajustarea
           </button>
         </form>
-        <section>
+        </div>
+        <section className="dialog-scroll-panel">
           <h3>Istoric rezervări</h3>
+          <div className="activity-list">
           {historyRows.map((b) => (
             <p key={b.id}>
               <button className="text-button" onClick={() => onOpen(b.id)}>
@@ -2441,6 +2614,10 @@ function CustomerEditor({
               </button>
             </p>
           ))}
+          {!historyRows.length && (
+            <p className="empty">Nicio rezervare în istoric.</p>
+          )}
+          </div>
           {history.data?.nextCursor && (
             <button
               className="button secondary"
@@ -2450,8 +2627,9 @@ function CustomerEditor({
             </button>
           )}
         </section>
-        <section>
+        <section className="dialog-scroll-panel">
           <h3>Istoric puncte</h3>
+          <div className="activity-list">
           {ledgerRows.map((l) => (
             <p key={l.id}>
               {l.action} ·{" "}
@@ -2461,6 +2639,10 @@ function CustomerEditor({
               · {l.reason}
             </p>
           ))}
+          {!ledgerRows.length && (
+            <p className="empty">Nicio ajustare în istoric.</p>
+          )}
+          </div>
           {ledger.data?.nextCursor && (
             <button
               className="button secondary"

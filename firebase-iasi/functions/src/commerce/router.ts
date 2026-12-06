@@ -1,4 +1,6 @@
 import { matchingGuest } from "../email-verification";
+import { formatPlate } from "../license-plate";
+import type { SavedCar } from "../contracts";
 import express from "express";
 import { zeroFreeDays } from "./free-days";
 import { getFirestore } from "firebase-admin/firestore";
@@ -426,10 +428,11 @@ export function commerceRouter() {
     route(async (req, res) => {
       await staffSession(req);
       const v2 = (await getConfig()).loyaltyVersion === 2;
+      const directory = String(req.query.directory || "") === "true";
       const search = normalize(String(req.query.search || ""));
-      let q: FirebaseFirestore.Query = db()
-        .collection("customers")
-        .where("reservationCount", ">=", v2 ? 0 : 2);
+      let q: FirebaseFirestore.Query = db().collection("customers");
+      if (!directory)
+        q = q.where("reservationCount", ">=", v2 ? 0 : 2);
       if (search) {
         if (search.length < 2)
           throw new ApiError(
@@ -480,6 +483,27 @@ export function commerceRouter() {
             : {}),
         },
       });
+    }),
+  );
+  router.get(
+    "/admin/customers/:id/vehicles",
+    route(async (req, res) => {
+      await staffSession(req);
+      const customerId = id(req.params.id);
+      const customer = await db().doc(`customers/${customerId}`).get();
+      if (!customer.exists)
+        throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
+      const ownerUid = customer.get("ownerUid") as string | null;
+      if (!ownerUid) {
+        res.json({ vehicles: [], source: "none" as const });
+        return;
+      }
+      const profile = await db().doc(`users/${ownerUid}`).get();
+      const vehicles = (profile.get("cars") || []).map((car: SavedCar) => ({
+        ...car,
+        plate: formatPlate(car.plate || ""),
+      }));
+      res.json({ vehicles, source: "app" as const });
     }),
   );
   router.get(
