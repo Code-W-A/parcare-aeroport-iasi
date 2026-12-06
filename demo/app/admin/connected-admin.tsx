@@ -1030,6 +1030,7 @@ function BookingEditor({
     [editing, setEditing] = useState(!booking),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
+    [overCapacity, setOverCapacity] = useState(false),
     [reason, setReason] = useState(""),
     [auditCursor, setAuditCursor] = useState(""),
     [auditRows, setAuditRows] = useState<AuditRecord[]>([]);
@@ -1093,10 +1094,11 @@ function BookingEditor({
         auditCursor ? merge(old, audit.data!.items) : audit.data!.items,
       );
   }, [audit.data, auditCursor]);
-  async function save(action = "edit") {
+  async function save(action = "edit", allowOverCapacity = false) {
     if (busy) return;
     setBusy(true);
     setError("");
+    setOverCapacity(false);
     try {
       if (action === "edit" && !validPlate(values.licensePlate)) throw new Error(plateError);
       const formatted = { ...values, licensePlate: formatPlate(values.licensePlate) };
@@ -1117,6 +1119,7 @@ function BookingEditor({
               ...(action === "edit"
                 ? {
                     details: formatted,
+                    ...(allowOverCapacity ? { allowOverCapacity: true } : {}),
                     ...(manualTotal !== ""
                       ? {
                           manualTotalBani: Math.round(
@@ -1141,6 +1144,7 @@ function BookingEditor({
       );
       setCurrent(result.booking);
       setEditing(false);
+      setOverCapacity(false);
       onSaved(result.booking);
       setAuditCursor("");
       invalidateAdmin(["/audit"]);
@@ -1149,6 +1153,11 @@ function BookingEditor({
         setLinkNeedsReview(true);
         setMatchMessage("Elimină asocierea pentru a căuta din nou sau pentru a salva fără profil.");
       }
+      const capacity =
+        e instanceof ApiFailure &&
+        e.status === 409 &&
+        e.message.includes("Nu sunt locuri disponibile");
+      setOverCapacity(capacity);
       setError(
         e instanceof Error
           ? e.message
@@ -1209,6 +1218,15 @@ function BookingEditor({
                 }
               >
                 Reîncarcă versiunea actuală
+              </button>
+            )}
+            {overCapacity && (
+              <button
+                className="button primary"
+                disabled={busy || reason.trim().length < 3}
+                onClick={() => void save("edit", true)}
+              >
+                Confirmă peste limita de locuri
               </button>
             )}
           </div>

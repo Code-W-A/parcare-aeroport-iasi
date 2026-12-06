@@ -27,6 +27,7 @@ import {
   defaultConfig,
   emptyCustomer,
   hash,
+  localInstant,
   period,
   prefixes,
   pricing,
@@ -804,6 +805,7 @@ export async function mutateBooking(
     reason?: string;
     details?: BookingInput;
     manualTotalBani?: number;
+    allowOverCapacity?: boolean;
     guestEdit?: BookingEdit & { token: string };
   },
   key: string | undefined,
@@ -869,9 +871,29 @@ export async function mutateBooking(
         plateKey(old.licensePlate) !== plateKey(licensePlate) && `Număr auto: ${old.licensePlate} → ${licensePlate}`].filter(Boolean).join(" · ");
       if (plateKey(old.licensePlate) !== plateKey(licensePlate)) delete next.savedCarId;
     }
-    if (action === "edit" && details)
-      await assertAvailable(tx, details, config, id, !!guestEdit);
-    else await tx.get(db().doc("availability/version"));
+    let overCapacity = false;
+    if (action === "edit" && details) {
+      if (
+        !guestEdit &&
+        input.allowOverCapacity &&
+        reason.trim().length < 3
+      )
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "Completează motivul pentru depășirea limitei de locuri.",
+        );
+      overCapacity = (
+        await assertAvailable(
+          tx,
+          details,
+          config,
+          id,
+          !!guestEdit,
+          !guestEdit && !!input.allowOverCapacity,
+        )
+      ).overCapacity;
+    } else await tx.get(db().doc("availability/version"));
     if (action === "edit") {
       if (!details)
         throw new ApiError(
@@ -1157,6 +1179,7 @@ export async function mutateBooking(
       actorUid: actor,
       action: guestEdit ? "guest-edit" : action,
       reason,
+      ...(overCapacity ? { overCapacity: true } : {}),
       createdAt: Timestamp.now(),
     });
     const result = { booking: bookingDto(id, next), loyalty: nextCustomer };
@@ -1360,6 +1383,32 @@ export async function processNotificationJobs(max = 100) {
   return { examined: due.size, delivered };
 }
 
+function nextCalendarDay(day: string) {
+  const [year, month, date] = day.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, date));
+  utc.setUTCDate(utc.getUTCDate() + 1);
+  return utc.toISOString().slice(0, 10);
+}
+function peakDuring(
+  active: FirebaseFirestore.QueryDocumentSnapshot[],
+  start: number,
+  end: number,
+) {
+  const events: [number, number][] = [];
+  for (const booking of active) {
+    const from = Math.max(start, booking.get("arrivalAt").toMillis());
+    const to = Math.min(end, booking.get("departureAt").toMillis());
+    if (from < to) events.push([from, 1], [to, -1]);
+  }
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let count = 0,
+    peak = 0;
+  for (const [, delta] of events) {
+    count += delta;
+    peak = Math.max(peak, count);
+  }
+  return peak;
+}
 export async function availability(
   input: BookingInput,
   tx?: Transaction,
@@ -1382,33 +1431,22 @@ export async function availability(
   const duplicate = active.some(
     (s) => plateKey(s.get("licensePlate") || "") === plateKey(input.licensePlate),
   );
-  const events: [number, number][] = active.flatMap(
-    (s) =>
-      [
-        [
-          Math.max(times.arrivalAt.toMillis(), s.get("arrivalAt").toMillis()),
-          1,
-        ],
-        [
-          Math.min(
-            times.departureAt.toMillis(),
-            s.get("departureAt").toMillis(),
-          ),
-          -1,
-        ],
-      ] as [number, number][],
-  );
-  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  let count = 0,
-    peak = 0;
-  for (const [, delta] of events) {
-    count += delta;
-    peak = Math.max(peak, count);
+  const fullDays: string[] = [];
+  if (config.capacity) {
+    const stayStart = times.arrivalAt.toMillis();
+    const stayEnd = times.departureAt.toMillis();
+    for (let day = times.arrivalDay; day <= times.departureDay; day = nextCalendarDay(day)) {
+      const start = Math.max(stayStart, localInstant(`${day}T00:00`).toMillis());
+      const end = Math.min(stayEnd, localInstant(`${nextCalendarDay(day)}T00:00`).toMillis());
+      if (start < end && peakDuring(active, start, end) >= config.capacity)
+        fullDays.push(day);
+    }
   }
   return {
-    available: !duplicate && !!config.capacity && peak < config.capacity,
+    available: !duplicate && !!config.capacity && fullDays.length === 0,
     duplicateReservation: duplicate,
     configured: !!config.capacity,
+    fullDays,
   };
 }
 async function assertAvailable(
@@ -1417,18 +1455,25 @@ async function assertAvailable(
   config: BookingConfig,
   exclude?: string,
   requireUniquePlate = false,
+  allowOverCapacity = false,
 ) {
   await tx.get(db().doc("availability/version"));
-  if (!config.capacity && !requireUniquePlate) return; // Legacy installations remain usable until capacity is configured.
+  if (!config.capacity && !requireUniquePlate) return { overCapacity: false }; // Legacy installations remain usable until capacity is configured.
   const result = await availability(input, tx, exclude, config);
-  if (result.duplicateReservation || (result.configured && !result.available))
+  if (result.duplicateReservation)
     throw new ApiError(
       409,
       "CONFLICT",
-      result.duplicateReservation
-        ? "Există o rezervare suprapusă pentru această mașină."
-        : "Nu sunt locuri disponibile în perioada selectată.",
+      "Există o rezervare suprapusă pentru această mașină.",
     );
+  const overCapacity = result.configured && result.fullDays.length > 0;
+  if (overCapacity && (!allowOverCapacity || requireUniquePlate))
+    throw new ApiError(
+      409,
+      "CONFLICT",
+      `Nu sunt locuri disponibile în perioada selectată (${result.fullDays.join(", ")}).`,
+    );
+  return { overCapacity: overCapacity && allowOverCapacity && !requireUniquePlate };
 }
 
 export async function settleOnlinePayment(

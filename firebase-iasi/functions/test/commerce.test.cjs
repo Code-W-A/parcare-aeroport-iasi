@@ -1086,3 +1086,50 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
   assert.equal((await getFirestore().doc(`bookings/${expiring.body.booking.id}`).get()).get("bookingStatus"), "cancelled");
   assert.equal((await request("online", "IS 36 NEW", 440)).status, 200);
 });
+
+test("admin can confirm a stay that fills every day, guests cannot", async () => {
+  const db = getFirestore();
+  const settings = db.doc("publicConfig/booking");
+  await settings.update({ capacity: 20, requestsEnabled: true });
+  const stay = { ...input, arrival: day(500) + "T10:00", departure: day(502) + "T10:00" };
+  const open = { ...input, arrival: day(510) + "T10:00", departure: day(511) + "T10:00", licensePlate: "IS 03 OVR" };
+  const first = await call("POST", "/v1/admin/bookings", staff, { ...stay, licensePlate: "IS 01 OVR" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await call("POST", "/v1/admin/bookings", staff, { ...stay, licensePlate: "IS 02 OVR" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  const quote = (await call("POST", "/v1/quotes", guest, { arrival: open.arrival, departure: open.departure, applyBenefit: false })).body.quote;
+  const requested = await call("POST", "/v1/bookings/requests", guest, {
+    ...open, applyBenefit: false, configRevision: quote.configRevision,
+    benefitRevision: quote.benefitRevision, expiresAt: quote.expiresAt,
+  });
+  assert.equal(requested.status, 200, JSON.stringify(requested.body));
+  await settings.update({ capacity: 1 });
+  const booked = second.body.booking;
+  const details = {
+    name: booked.name, phone: booked.phone, licensePlate: booked.licensePlate,
+    flight: booked.flight || "", arrival: booked.arrival, departure: booked.departure,
+  };
+  const blocked = await call("PATCH", `/v1/admin/bookings/${booked.id}`, staff, {
+    expectedRevision: booked.revision, details,
+  });
+  assert.equal(blocked.status, 409, JSON.stringify(blocked.body));
+  assert.match(blocked.body.message, new RegExp(stay.arrival.slice(0, 10)));
+  const missingReason = await call("PATCH", `/v1/admin/bookings/${booked.id}`, staff, {
+    expectedRevision: booked.revision, details, allowOverCapacity: true, reason: "nu",
+  });
+  assert.equal(missingReason.status, 400, JSON.stringify(missingReason.body));
+  const forced = await call("PATCH", `/v1/admin/bookings/${booked.id}`, staff, {
+    expectedRevision: booked.revision, details, allowOverCapacity: true, reason: "Confirmat de operator",
+  });
+  assert.equal(forced.status, 200, JSON.stringify(forced.body));
+  const audit = await db.collection(`bookings/${booked.id}/audit`).get();
+  assert.equal(audit.docs.some((doc) => doc.get("overCapacity") === true), true);
+  const guestBooking = requested.body.booking;
+  const preview = await call("POST", `/v1/bookings/${guestBooking.id}/edit-preview`, guest, {
+    arrival: stay.arrival, departure: stay.departure, licensePlate: guestBooking.licensePlate,
+    expectedRevision: guestBooking.revision,
+  });
+  assert.equal(preview.status, 409, JSON.stringify(preview.body));
+  assert.match(preview.body.message, /Nu sunt locuri disponibile/);
+  await settings.update({ capacity: 100 });
+});

@@ -344,9 +344,16 @@ export function commerceRouter() {
         .extend({
           details: inputSchema.strict(),
           manualTotalBani: z.number().int().min(0).max(100_000_000).optional(),
+          allowOverCapacity: z.boolean().optional(),
         })
         .strict()
         .parse(req.body);
+      if (input.allowOverCapacity && (input.reason || "").trim().length < 3)
+        throw new ApiError(
+          400,
+          "VALIDATION_ERROR",
+          "Completează motivul pentru depășirea limitei de locuri.",
+        );
       res.json(
         await mutateBooking(
           staff.uid,
