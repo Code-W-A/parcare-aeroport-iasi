@@ -36,7 +36,6 @@ export function DemoLogin({ onLogin }: { onLogin: () => void }) {
         <span className="brand-icon"><img src="/brand-logo.png" alt="Parcare Aeroport Iași" width={40} height={40} /></span>
         <h1>Parcare Aeroport Iași</h1>
         <p>Autentificare în panoul de administrare</p>
-        <div className="notice"><strong>Cont demonstrativ</strong><small>Acces simulat, cu date fictive.</small><small>Email: {demoEmail}</small><small>Parolă: {demoPassword}</small></div>
         <label>Email<input name="email" type="email" autoComplete="username" required value={email}
           aria-invalid={Boolean(error)} aria-describedby={error ? "login-error" : undefined}
           onChange={event => { setEmail(event.target.value); setError("") }} /></label>
