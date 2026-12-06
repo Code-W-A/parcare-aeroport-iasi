@@ -99,6 +99,54 @@ function profileDto(
   };
 }
 
+const settingFieldMessage: Record<string, string> = {
+  operatorPhone: "Telefonul trebuie să aibă între 9 și 15 cifre.",
+  privacyPolicyUrl: "Adresa trebuie să înceapă cu https://.",
+  capacity: "Numărul de locuri trebuie să fie între 1 și 100000.",
+  onlineDiscountPercent: "Reducerea online trebuie să fie între 0 și 100.",
+  atParkingDiscountPercent: "Reducerea la parcare trebuie să fie între 0 și 100.",
+  reservationsPerFreeDay: "Numărul de rezervări trebuie să fie între 1 și 100.",
+  dailyRateBani: "Tariful pe zi trebuie să fie mai mare decât 0.",
+  pointsPerDay: "Punctele pe zi trebuie să fie între 0 și 10000.",
+  benefitThreshold: "Pragul de puncte trebuie să fie cel puțin 1.",
+  benefitPercent: "Reducerea trebuie să fie între 1 și 100.",
+  arrivalReminderMinutes: "Mementoul de sosire trebuie să fie între 0 și 10080 de minute.",
+  departureReminderMinutes: "Mementoul de plecare trebuie să fie între 0 și 1440 de minute.",
+  expectedRevision: "Setările s-au schimbat. Reîncarcă pagina.",
+  loyaltyVersion: "Programul de fidelizare nu este valid.",
+};
+
+type ZodIssueLike = {
+  code: string;
+  path: PropertyKey[];
+  keys?: string[];
+  errors?: ZodIssueLike[][];
+};
+
+function validationFields(error: z.ZodError): Record<string, string> {
+  const fields: Record<string, string> = {};
+  const walk = (issues: ZodIssueLike[]) => {
+    for (const issue of issues) {
+      if (issue.code === "unrecognized_keys") {
+        for (const key of issue.keys || [])
+          fields[key] ||= "Câmp necunoscut. Reîncarcă setările.";
+        continue;
+      }
+      if (issue.code === "invalid_union" && issue.errors?.length) {
+        for (const group of issue.errors) walk(group);
+      }
+      const key = String(issue.path.at(-1) ?? "");
+      if (!key) continue;
+      fields[key] ||=
+        key === "plate" || key === "licensePlate"
+          ? plateError
+          : settingFieldMessage[key] || "Verifică valoarea acestui câmp.";
+    }
+  };
+  walk(error.issues as ZodIssueLike[]);
+  return fields;
+}
+
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
@@ -477,9 +525,18 @@ export function createApp() {
         error instanceof SyntaxError ||
         (error as { type?: string })?.type === "entity.too.large"
       ) {
+        const fields =
+          error instanceof z.ZodError ? validationFields(error) : {};
         return res.status(400).json({
           code: "VALIDATION_ERROR",
-          message: error instanceof z.ZodError && error.issues.some(issue => ["plate", "licensePlate"].includes(String(issue.path.at(-1)))) ? plateError : "Verifică datele completate.",
+          message:
+            error instanceof z.ZodError &&
+            error.issues.some((issue) =>
+              ["plate", "licensePlate"].includes(String(issue.path.at(-1))),
+            )
+              ? plateError
+              : "Verifică datele completate.",
+          ...(Object.keys(fields).length ? { fields } : {}),
           retryable: false,
         });
       }

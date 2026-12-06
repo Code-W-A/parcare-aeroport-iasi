@@ -805,13 +805,14 @@ test('plate formatting preserves zeros, foreign grouping and provisional numbers
   for (const [raw, expected] of [
     ['is-01-abc', 'IS 01 ABC'], ['b003xyz', 'B 003 XYZ'],
     ['b12xyz', 'B 12 XYZ'], ['m-ab 1234', 'M-AB 1234'], ['IS 012345', 'IS 012345'],
+    ['is.01.abc', 'IS 01 ABC'], ['IS/12/ABC', 'IS 12 ABC'], ['  is  01   abc  ', 'IS 01 ABC'],
   ]) {
     assert.equal(validPlate(raw), true);
     assert.equal(formatPlate(raw), expected);
     assert.equal(formatPlate(expected), expected);
     assert.equal(plateKey(raw), plateKey(expected));
   }
-  for (const raw of ['', 'A', 'IS/12/ABC', 'ABC', '--1']) assert.equal(validPlate(raw), false);
+  for (const raw of ['', 'A', 'ABC', '--1']) assert.equal(validPlate(raw), false);
 });
 
 test("manual verified association shares the reservation and earns once under the active program", async () => {

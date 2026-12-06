@@ -5,7 +5,7 @@ import {
   CustomerDetailsReadOnly,
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Bell, CarFront, LogOut, Menu, Plus, RefreshCw, X } from "lucide-react";
 import {
   clearAdminCache,
@@ -30,6 +30,24 @@ import type {
 } from "../../lib/foundation-contracts";
 import { currency, localTime, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
+function adminNumberInput(
+  value: number | undefined,
+  onChange: (next: number | undefined) => void,
+) {
+  return {
+    value: value === undefined ? "" : String(value),
+    onFocus: (event: FocusEvent<HTMLInputElement>) => event.target.select(),
+    onChange: (event: ChangeEvent<HTMLInputElement>) => {
+      const raw = event.target.value;
+      if (raw === "") onChange(undefined);
+      else {
+        const next = Number(raw);
+        if (!Number.isNaN(next)) onChange(next);
+      }
+    },
+  };
+}
+
 const sections = [
   ["today", "Azi"],
   ["bookings", "Rezervări"],
@@ -1519,6 +1537,124 @@ function BookingEditor({
     </dialog>
   );
 }
+function wholeNumber(value: number | undefined, min: number, max: number) {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+function phoneProblem(value: string | undefined) {
+  const text = (value ?? "").trim();
+  if (!text) return "";
+  if (
+    text.length < 9 ||
+    text.length > 32 ||
+    !/^\+?[\d ()-]+$/.test(text) ||
+    !/^\d{9,15}$/.test(text.replace(/\D/g, ""))
+  )
+    return "Telefonul trebuie să aibă între 9 și 15 cifre.";
+  return "";
+}
+function urlProblem(value: string | undefined) {
+  const text = (value ?? "").trim();
+  if (!text) return "";
+  try {
+    if (text.length > 2048 || new URL(text).protocol !== "https:")
+      return "Adresa trebuie să înceapă cu https://.";
+  } catch {
+    return "Adresa trebuie să înceapă cu https://.";
+  }
+  return "";
+}
+function settingsProblems(
+  values: BookingConfig,
+  capacityRequired: boolean,
+): Record<string, string> {
+  const problems: Record<string, string> = {};
+  const set = (key: string, message: string) => {
+    if (message) problems[key] = message;
+  };
+  set("operatorPhone", phoneProblem(values.operatorPhone));
+  set("privacyPolicyUrl", urlProblem(values.privacyPolicyUrl));
+  if (values.capacity === undefined) {
+    if (capacityRequired) problems.capacity = "Completează numărul de locuri.";
+  } else if (!wholeNumber(values.capacity, 1, 100000))
+    problems.capacity = "Numărul de locuri trebuie să fie între 1 și 100000.";
+  if (!wholeNumber(values.onlineDiscountPercent, 0, 100))
+    problems.onlineDiscountPercent =
+      values.onlineDiscountPercent === undefined
+        ? "Completează reducerea online."
+        : "Reducerea online trebuie să fie între 0 și 100.";
+  if (!wholeNumber(values.atParkingDiscountPercent, 0, 100))
+    problems.atParkingDiscountPercent =
+      values.atParkingDiscountPercent === undefined
+        ? "Completează reducerea la parcare."
+        : "Reducerea la parcare trebuie să fie între 0 și 100.";
+  if (!values.dailyRateBani || !wholeNumber(values.dailyRateBani, 1, 100_000_000))
+    problems.dailyRateBani = "Tariful pe zi trebuie să fie mai mare decât 0.";
+  if (values.loyaltyVersion === 2) {
+    if (!wholeNumber(values.reservationsPerFreeDay, 1, 100))
+      problems.reservationsPerFreeDay =
+        values.reservationsPerFreeDay === undefined
+          ? "Completează numărul de rezervări."
+          : "Numărul de rezervări trebuie să fie între 1 și 100.";
+  } else {
+    if (!wholeNumber(values.pointsPerDay, 0, 10000))
+      problems.pointsPerDay = "Punctele pe zi trebuie să fie între 0 și 10000.";
+    if (!wholeNumber(values.benefitThreshold, 1, 1_000_000))
+      problems.benefitThreshold = "Pragul de puncte trebuie să fie cel puțin 1.";
+    if (!wholeNumber(values.benefitPercent, 1, 100))
+      problems.benefitPercent = "Reducerea trebuie să fie între 1 și 100.";
+  }
+  if (!wholeNumber(values.arrivalReminderMinutes, 0, 10080))
+    problems.arrivalReminderMinutes =
+      values.arrivalReminderMinutes === undefined
+        ? "Completează mementoul de sosire."
+        : "Mementoul de sosire trebuie să fie între 0 și 10080 de minute.";
+  if (!wholeNumber(values.departureReminderMinutes, 0, 1440))
+    problems.departureReminderMinutes =
+      values.departureReminderMinutes === undefined
+        ? "Completează mementoul de plecare."
+        : "Mementoul de plecare trebuie să fie între 0 și 1440 de minute.";
+  return problems;
+}
+function settingsBody(values: BookingConfig) {
+  const v2 = values.loyaltyVersion === 2;
+  const body: Record<string, unknown> = {
+    expectedRevision: values.revision,
+    dailyRateBani: values.dailyRateBani,
+    requestsEnabled: values.requestsEnabled,
+    loyaltyEnabled: values.loyaltyEnabled,
+    pointsPerDay: v2
+      ? wholeNumber(values.pointsPerDay, 0, 10000)
+        ? values.pointsPerDay
+        : 0
+      : values.pointsPerDay,
+    benefitThreshold: v2
+      ? wholeNumber(values.benefitThreshold, 1, 1_000_000)
+        ? values.benefitThreshold
+        : 100
+      : values.benefitThreshold,
+    benefitPercent: v2
+      ? wholeNumber(values.benefitPercent, 1, 100)
+        ? values.benefitPercent
+        : 10
+      : values.benefitPercent,
+    arrivalReminderMinutes: values.arrivalReminderMinutes,
+    departureReminderMinutes: values.departureReminderMinutes,
+    onlineDiscountPercent: values.onlineDiscountPercent,
+    atParkingDiscountPercent: values.atParkingDiscountPercent,
+    operatorPhone: (values.operatorPhone ?? "").trim(),
+    privacyPolicyUrl: (values.privacyPolicyUrl ?? "").trim(),
+  };
+  if (values.capacity !== undefined) body.capacity = values.capacity;
+  if (values.loyaltyVersion) body.loyaltyVersion = values.loyaltyVersion;
+  if (wholeNumber(values.reservationsPerFreeDay, 1, 100))
+    body.reservationsPerFreeDay = values.reservationsPerFreeDay;
+  return body;
+}
 function Settings({ onSaved }: { onSaved: () => void }) {
   const resource = useAdminResource<{ config: BookingConfig }>(
       "/config",
@@ -1527,7 +1663,16 @@ function Settings({ onSaved }: { onSaved: () => void }) {
     command = useCommand();
   const [values, setValues] = useState<BookingConfig | null>(null),
     [error, setError] = useState(""),
+    [fieldErrors, setFieldErrors] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false);
+  function edit(patch: Partial<BookingConfig>) {
+    setValues((current) => (current ? { ...current, ...patch } : current));
+    setFieldErrors((current) => {
+      const next = { ...current };
+      for (const key of Object.keys(patch)) delete next[key];
+      return next;
+    });
+  }
   useEffect(() => {
     if (resource.data && !values) setValues(resource.data.config);
   }, [resource.data, values]);
@@ -1537,32 +1682,82 @@ function Settings({ onSaved }: { onSaved: () => void }) {
       <h2>Tarife și fidelizare</h2>
       <form
         className="settings-form"
+        noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy) return;
-          setBusy(true);
+          if (busy || !values) return;
+          const problems = settingsProblems(
+            values,
+            resource.data?.config.capacity != null,
+          );
+          setFieldErrors(problems);
           setError("");
-          const { revision, configured, timeZone, currency, ...body } = values;
+          if (Object.keys(problems).length) return;
+          setBusy(true);
           void command<{ config: BookingConfig }>(
             "/admin/config",
-            { ...body, expectedRevision: revision },
+            settingsBody(values),
             "PUT",
           )
             .then((result) => {
               setValues(result.config);
+              setFieldErrors({});
               onSaved();
             })
-            .catch((e) => setError(e.message))
+            .catch((e) => {
+              const fields =
+                e instanceof ApiFailure && e.fields ? e.fields : undefined;
+              if (fields && Object.keys(fields).length) {
+                const known = new Set([
+                  "operatorPhone",
+                  "privacyPolicyUrl",
+                  "capacity",
+                  "onlineDiscountPercent",
+                  "atParkingDiscountPercent",
+                  "dailyRateBani",
+                  "arrivalReminderMinutes",
+                  "departureReminderMinutes",
+                  ...(values.loyaltyVersion === 2
+                    ? ["reservationsPerFreeDay"]
+                    : ["pointsPerDay", "benefitThreshold", "benefitPercent"]),
+                ]);
+                const visible: Record<string, string> = {};
+                const hidden: string[] = [];
+                for (const [key, message] of Object.entries(fields)) {
+                  if (known.has(key)) visible[key] = message;
+                  else hidden.push(message);
+                }
+                setFieldErrors(visible);
+                setError(
+                  hidden.length
+                    ? hidden.join(" ")
+                    : Object.keys(visible).length
+                      ? ""
+                      : e instanceof Error
+                        ? e.message
+                        : "Setările nu au fost salvate.",
+                );
+              } else
+                setError(
+                  e instanceof Error ? e.message : "Setările nu au fost salvate.",
+                );
+            })
             .finally(() => setBusy(false));
         }}
       >
         <label>Telefon operator
           <input type="tel" maxLength={32} placeholder="+40…" value={values.operatorPhone ?? ""}
-            onChange={e => setValues({ ...values, operatorPhone: e.target.value })} />
+            className={fieldErrors.operatorPhone ? "invalid" : undefined}
+            aria-invalid={!!fieldErrors.operatorPhone}
+            onChange={e => edit({ operatorPhone: e.target.value })} />
+          {fieldErrors.operatorPhone ? <span className="field-error" role="alert">{fieldErrors.operatorPhone}</span> : null}
         </label>
         <label>Politica de confidențialitate — URL
-          <input type="url" pattern="https://.+" maxLength={2048} placeholder="https://…" value={values.privacyPolicyUrl ?? ""}
-            onChange={e => setValues({ ...values, privacyPolicyUrl: e.target.value })} />
+          <input type="text" inputMode="url" maxLength={2048} placeholder="https://…" value={values.privacyPolicyUrl ?? ""}
+            className={fieldErrors.privacyPolicyUrl ? "invalid" : undefined}
+            aria-invalid={!!fieldErrors.privacyPolicyUrl}
+            onChange={e => edit({ privacyPolicyUrl: e.target.value })} />
+          {fieldErrors.privacyPolicyUrl ? <span className="field-error" role="alert">{fieldErrors.privacyPolicyUrl}</span> : null}
         </label>
         {(
           [
@@ -1574,15 +1769,14 @@ function Settings({ onSaved }: { onSaved: () => void }) {
           <label key={field}>
             {label}
             <input
-              required={field !== "capacity" || resource.data?.config.capacity != null}
               type="number"
               min={field === "capacity" ? 1 : 0}
               max={field === "capacity" ? 100000 : 100}
-              value={values[field] ?? (field === "capacity" ? "" : 0)}
-              onChange={(e) =>
-                setValues({ ...values, [field]: field === "capacity" && !e.target.value ? undefined : Number(e.target.value) })
-              }
+              className={fieldErrors[field] ? "invalid" : undefined}
+              aria-invalid={!!fieldErrors[field]}
+              {...adminNumberInput(values[field], (next) => edit({ [field]: next }))}
             />
+            {fieldErrors[field] ? <span className="field-error" role="alert">{fieldErrors[field]}</span> : null}
           </label>
         ))}
         <label>
@@ -1592,15 +1786,22 @@ function Settings({ onSaved }: { onSaved: () => void }) {
             min="0.01"
             max="1000000"
             step="0.01"
-            required
-            value={values.dailyRateBani / 100 || ""}
-            onChange={(e) =>
-              setValues({
-                ...values,
-                dailyRateBani: Math.round(Number(e.target.value) * 100),
-              })
+            className={fieldErrors.dailyRateBani ? "invalid" : undefined}
+            aria-invalid={!!fieldErrors.dailyRateBani}
+            value={
+              values.dailyRateBani
+                ? String(values.dailyRateBani / 100)
+                : ""
             }
+            onFocus={(e) => e.target.select()}
+            onChange={(e) => {
+              const raw = e.target.value;
+              edit({
+                dailyRateBani: raw === "" ? 0 : Math.round(Number(raw) * 100),
+              });
+            }}
           />
+          {fieldErrors.dailyRateBani ? <span className="field-error" role="alert">{fieldErrors.dailyRateBani}</span> : null}
         </label>
         <label className="checkbox-label">
           <input
@@ -1647,15 +1848,13 @@ function Settings({ onSaved }: { onSaved: () => void }) {
               type="number"
               min={1}
               max={100}
-              required
-              value={values.reservationsPerFreeDay || 4}
-              onChange={(e) =>
-                setValues({
-                  ...values,
-                  reservationsPerFreeDay: Number(e.target.value),
-                })
-              }
+              className={fieldErrors.reservationsPerFreeDay ? "invalid" : undefined}
+              aria-invalid={!!fieldErrors.reservationsPerFreeDay}
+              {...adminNumberInput(values.reservationsPerFreeDay, (next) =>
+                edit({ reservationsPerFreeDay: next }),
+              )}
             />
+            {fieldErrors.reservationsPerFreeDay ? <span className="field-error" role="alert">{fieldErrors.reservationsPerFreeDay}</span> : null}
             <span>
               O zi gratuită per rezervare de maximum 24 de ore. Activarea
               arhivează soldul anterior; nu recalculează istoricul.
@@ -1701,15 +1900,14 @@ function Settings({ onSaved }: { onSaved: () => void }) {
                 {title}
                 <input
                   type="number"
-                  required
                   min={min}
                   max={max}
                   step="1"
-                  value={values[key]}
-                  onChange={(e) =>
-                    setValues({ ...values, [key]: Number(e.target.value) })
-                  }
+                  className={fieldErrors[key] ? "invalid" : undefined}
+                  aria-invalid={!!fieldErrors[key]}
+                  {...adminNumberInput(values[key], (next) => edit({ [key]: next }))}
                 />
+                {fieldErrors[key] ? <span className="field-error" role="alert">{fieldErrors[key]}</span> : null}
               </label>
             ))}
         </div>
@@ -1718,20 +1916,26 @@ function Settings({ onSaved }: { onSaved: () => void }) {
             ? "1 punct la confirmarea unei rezervări asociate contului din aplicație. Ziua gratuită este rezervată la trimitere și consumată la confirmare. Anularea retrage punctul și restituie ziua. Schimbarea pragului se aplică rezervărilor noi; soldul se păstrează."
             : "Program anterior: punctele se acordă la încasare, în funcție de numărul de zile."}
         </p>
-        {error && (
-          <p role="alert" className="error">
-            {error}
+        {error ? (
+          <div className="settings-alert">
+            <p role="alert" className="error">
+              {error}
+            </p>
             <button
               type="button"
               className="button secondary"
               onClick={() =>
-                void resource.refresh().then(() => setValues(null))
+                void resource.refresh().then(() => {
+                  setValues(null);
+                  setFieldErrors({});
+                  setError("");
+                })
               }
             >
               Reîncarcă setările
             </button>
-          </p>
-        )}
+          </div>
+        ) : null}
         <button className="button primary" disabled={busy}>
           {busy ? "Se salvează…" : "Salvează setările"}
         </button>

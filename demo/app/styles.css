@@ -195,6 +195,10 @@ input[aria-invalid="true"] { border-color: #a02636; }
   .booking-dialog .details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .settings-form { display:grid; gap:18px; padding:20px; max-width:900px; }
+.settings-form label:not(.checkbox-label) { display:grid; gap:6px; }
+.settings-form input.invalid, .settings-form select.invalid { border-color:#a02636; }
+.settings-form .field-error { color:#a02636; font-size:.85rem; }
+.settings-alert { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
 .checkbox-label { display:flex; align-items:center; gap:10px; }
 .checkbox-label input { width:20px; min-height:20px; }
 .cache-note { color:var(--muted); font-size:.82rem; padding:12px 16px; }

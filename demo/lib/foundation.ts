@@ -42,7 +42,7 @@ export async function checkStaffSession(): Promise<StaffSession> {
 }
 
 export class ApiFailure extends Error {
-  constructor(message: string, public status: number) { super(message) }
+  constructor(message: string, public status: number, public fields?: Record<string, string>) { super(message) }
 }
 export async function staffRequest<T>(path: string, method = 'GET', body?: unknown, commandKey?: string): Promise<T> {
   const user = staffAuth().currentUser
@@ -51,7 +51,7 @@ export async function staffRequest<T>(path: string, method = 'GET', body?: unkno
   const response = await fetch(`${apiBase}/v1${path}`, { method, cache:'no-store', signal:AbortSignal.timeout(30_000),
     headers:{Authorization:`Bearer ${token}`,'X-Client-Authorization':`Bearer ${token}`,'Content-Type':'application/json',...(commandKey?{'Idempotency-Key':commandKey}:{})},body:body===undefined?undefined:JSON.stringify(body) })
   const data = await response.json()
-  if (!response.ok) throw new ApiFailure(data.message || 'Operațiunea nu a reușit.', response.status)
+  if (!response.ok) throw new ApiFailure(data.message || 'Operațiunea nu a reușit.', response.status, data.fields)
   return data
 }
 export async function exportCsv(path: string) {
