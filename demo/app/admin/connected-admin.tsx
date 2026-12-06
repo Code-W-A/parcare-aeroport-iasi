@@ -1070,6 +1070,7 @@ export function ConnectedAdmin({
           }}
           onBook={(record) => void bookFor(record)}
         />
+      )}
       {clientRecord && (
         <CustomerEditor
           key={`client-${clientRecord.id}`}
@@ -1089,7 +1090,6 @@ export function ConnectedAdmin({
           }}
           onBook={(record) => void bookFor(record)}
         />
-      )}
       )}
     </div>
   );
