@@ -1,0 +1,58 @@
+swagger: "2.0"
+info:
+  title: iasi-api
+  description: Public entry for the Iasi parking API.
+  version: "1.0.0"
+schemes:
+  - https
+produces:
+  - application/json
+x-google-backend:
+  address: https://api-tcfaiiy5aq-ew.a.run.app
+  protocol: h2
+  path_translation: APPEND_PATH_TO_ADDRESS
+  jwt_audience: https://api-tcfaiiy5aq-ew.a.run.app
+  deadline: 60.0
+paths:
+  /v1/{path=**}:
+    parameters:
+      - name: path
+        in: path
+        required: true
+        type: string
+    get:
+      operationId: getV1
+      security: []
+      responses:
+        "200":
+          description: OK
+    post:
+      operationId: postV1
+      security: []
+      responses:
+        "200":
+          description: OK
+    put:
+      operationId: putV1
+      security: []
+      responses:
+        "200":
+          description: OK
+    patch:
+      operationId: patchV1
+      security: []
+      responses:
+        "200":
+          description: OK
+    delete:
+      operationId: deleteV1
+      security: []
+      responses:
+        "200":
+          description: OK
+    options:
+      operationId: optionsV1
+      security: []
+      responses:
+        "204":
+          description: OK

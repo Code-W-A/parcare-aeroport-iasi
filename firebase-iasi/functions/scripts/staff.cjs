@@ -12,7 +12,8 @@ const fs = require('node:fs');
   if (!emulator && process.env.IASI_STAFF_BOOTSTRAP !== 'true') throw new Error('For live bootstrap, set IASI_STAFF_BOOTSTRAP=true and provide scoped credentials.');
   const [email, role = 'operator', action = 'enable'] = process.argv.slice(2);
   if (!email || !['admin','operator'].includes(role) || !['enable','disable'].includes(action)) throw new Error('Usage: npm run staff -- email admin|operator enable|disable (new user password from stdin)');
-  initializeApp({projectId});
+  if (emulator) initializeApp({ projectId });
+  else require('./init-cloud-admin.cjs').initCloudAdmin(projectId);
   const auth = getAuth();
   let user;
   try { user = await auth.getUserByEmail(email); }

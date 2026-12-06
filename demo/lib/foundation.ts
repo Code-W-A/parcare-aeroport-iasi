@@ -35,7 +35,7 @@ export async function checkStaffSession(): Promise<StaffSession> {
   }
   await metadata
   const token = await user.getIdToken()
-  const response = await fetch(`${apiBase}/v1/staff/session`, {headers:{Authorization:`Bearer ${token}`},cache:'no-store',signal:AbortSignal.timeout(12_000)})
+  const response = await fetch(`${apiBase}/v1/staff/session`, {headers:{Authorization:`Bearer ${token}`,'X-Client-Authorization':`Bearer ${token}`},cache:'no-store',signal:AbortSignal.timeout(12_000)})
   const data = await response.json()
   if (!response.ok) throw new Error(data.message || 'Accesul la administrare nu este disponibil.')
   return data.session
@@ -49,7 +49,7 @@ export async function staffRequest<T>(path: string, method = 'GET', body?: unkno
   if (!user) throw new ApiFailure('Autentificarea este necesară.', 401)
   const token = await user.getIdToken()
   const response = await fetch(`${apiBase}/v1${path}`, { method, cache:'no-store', signal:AbortSignal.timeout(30_000),
-    headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json',...(commandKey?{'Idempotency-Key':commandKey}:{})},body:body===undefined?undefined:JSON.stringify(body) })
+    headers:{Authorization:`Bearer ${token}`,'X-Client-Authorization':`Bearer ${token}`,'Content-Type':'application/json',...(commandKey?{'Idempotency-Key':commandKey}:{})},body:body===undefined?undefined:JSON.stringify(body) })
   const data = await response.json()
   if (!response.ok) throw new ApiFailure(data.message || 'Operațiunea nu a reușit.', response.status)
   return data
@@ -57,7 +57,8 @@ export async function staffRequest<T>(path: string, method = 'GET', body?: unkno
 export async function exportCsv(path: string) {
   const user=staffAuth().currentUser
   if (!user) throw new Error('Autentificarea este necesară.')
-  const response=await fetch(`${apiBase}/v1${path}`,{headers:{Authorization:`Bearer ${await user.getIdToken()}`},cache:'no-store'})
+  const token = await user.getIdToken()
+  const response=await fetch(`${apiBase}/v1${path}`,{headers:{Authorization:`Bearer ${token}`,'X-Client-Authorization':`Bearer ${token}`},cache:'no-store'})
   if(!response.ok) throw new Error('Exportul nu a reușit. Reîncearcă.')
   return response.blob()
 }

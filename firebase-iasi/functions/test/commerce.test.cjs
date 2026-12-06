@@ -52,12 +52,23 @@ async function call(method, path, user, body, idem = key()) {
     method,
     headers: {
       "Content-Type": "application/json",
-      ...(user ? { Authorization: "Bearer " + user.token } : {}),
+      ...(user
+        ? { Authorization: `${user.guest ? "Guest" : "Bearer"} ${user.token}` }
+        : {}),
       "Idempotency-Key": idem,
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   return { status: r.status, body: await r.json() };
+}
+async function guestOf(email) {
+  const session = await call("POST", "/v1/guest/session", null, { email, phone: "0700123456" });
+  assert.equal(session.status, 200, JSON.stringify(session.body));
+  return {
+    uid: session.body.profile.uid,
+    token: session.body.sessionToken,
+    guest: true,
+  };
 }
 async function action(b, name, extra = {}, idem = key()) {
   return call(
@@ -89,18 +100,8 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
   staff = await identity("admin-commerce@example.com", "admin");
   operator = await identity("operator-commerce@example.com", "operator");
-  guest = await identity();
-  other = await identity();
-  for (const person of [guest, other])
-    assert.equal(
-      (
-        await call("POST", "/v1/guest/session", person, {
-          email: `${person.uid}@example.com`,
-          phone: "0700123456",
-        })
-      ).status,
-      200,
-    );
+  guest = await guestOf("guest-commerce@example.com");
+  other = await guestOf("other-commerce@example.com");
 });
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
@@ -573,17 +574,16 @@ test("filters, OR date semantics, stable pagination, recurring projection and co
   assert.ok(csv.includes("'+40700123456"));
 });
 
-test('disabled staff loses API access to notification metadata and inbox',async()=>{
- assert.equal((await call('GET','/v1/notifications/meta',operator)).status,200);
- await getFirestore().doc(`staffAccess/${operator.uid}`).update({enabled:false});
- for(const route of ['/v1/notifications/meta','/v1/notifications'])assert.equal((await call('GET',route,operator)).status,403);
- assert.equal((await call('POST','/v1/notifications/read-all',operator,{})).status,403);
+test('guest inbox uses the local session and staff tokens are rejected',async()=>{
+ assert.equal((await call('GET','/v1/notifications/meta',guest)).status,200);
+ assert.equal((await call('GET','/v1/notifications',guest)).status,200);
+ for(const route of ['/v1/notifications/meta','/v1/notifications'])assert.equal((await call('GET',route,operator)).status,401);
+ assert.equal((await call('POST','/v1/notifications/read-all',operator,{})).status,401);
 });
 
 
 test("early departures and cancellations belong only to history", async () => {
-  const owner = await identity();
-  await call("POST", "/v1/guest/session", owner, { email: "tabs@example.com", phone: "0700123456" });
+  const owner = await guestOf("tabs@example.com");
   async function create() {
     const quote = (await call("POST", "/v1/quotes", owner, { arrival: input.arrival, departure: input.departure })).body.quote;
     const result = await call("POST", "/v1/bookings/requests", owner, { ...input, applyBenefit: false, configRevision: quote.configRevision, benefitRevision: quote.benefitRevision, expiresAt: quote.expiresAt });
@@ -631,7 +631,7 @@ test("untrusted cursors and out-of-range asOf are permanent validation errors", 
     assert.equal(result.body.retryable, false);
   }
   // Ongoing cursors also contain a secondary departure timestamp.
-  const owner = await identity();
+  const owner = await guestOf("cursor-owner@example.com");
   const source = (await getFirestore().doc(`bookings/${booking.id}`).get()).data();
   const batch = getFirestore().batch();
   for (let n = 0; n < 2; n++) batch.set(getFirestore().doc(`bookings/cursor-extra-${n}`), {
@@ -651,8 +651,7 @@ test("untrusted cursors and out-of-range asOf are permanent validation errors", 
 test('complete contact, transfer and billing persist in API, lists and admin edits', async () => {
   const { emptyDetails } = require('../lib/booking-details');
   const details = { ...emptyDetails('Ana Ionescu', 'ana@example.com'), numberOfPersons: 4, carModel: 'Dacia Logan', carType: 'Standard', address: 'Strada Test 12', county: 'Iași', city: 'Iași', orderNotes: 'Scaun copil' };
-  const owner = await identity();
-  await call('POST', '/v1/guest/session', owner, { email: 'billing@example.com', phone: '0700123456' });
+  const owner = await guestOf('billing@example.com');
   async function create(customerDetails, saveBilling) {
     const q = (await call('POST', '/v1/quotes', owner, { arrival: input.arrival, departure: input.departure, applyBenefit: false })).body.quote;
     return call('POST', '/v1/bookings/requests', owner, { ...input, customerDetails, saveBilling, configRevision: q.configRevision, benefitRevision: q.benefitRevision, expiresAt: q.expiresAt });
@@ -689,8 +688,7 @@ test('complete contact, transfer and billing persist in API, lists and admin edi
 });
 
 test('saved cars are owner scoped, revisioned, deduplicated; billing clear is explicit', async () => {
- const owner=await identity(), outsider=await identity();
- for(const user of [owner,outsider]) await call('POST','/v1/guest/session',user,{email:'reuse@example.com',phone:'0700123456'});
+ const owner=await guestOf('reuse@example.com'), outsider=await guestOf('outsider-reuse@example.com');
  let p=(await call('GET','/v1/me',owner)).body.profile;
  const car={plate:'is-12-abc',model:'Dacia',type:'Standard'};
  const saved=await call('POST','/v1/me/cars',owner,{action:'save',id:'one',car,expectedRevision:p.revision});
@@ -742,12 +740,16 @@ test("availability peak, adjacent periods, normalized plates, concurrent last pl
   const cancelled=await action(b,'cancel',{reason:'Aprobat de echipă'});assert.equal(cancelled.status,200);assert.equal(cancelled.body.booking.cancellationRequest.status,'approved');
 });
 
-test("same email recovers existing identity without changing contact",async()=>{
+test("same email recovers existing identity and updates the phone",async()=>{
   const original=(await call('GET','/v1/me',guest)).body.profile;
-  const fresh=await identity();
-  const session=await call('POST','/v1/guest/session',fresh,{email:original.email.toUpperCase(),phone:'0799999999'});assert.equal(session.status,200);assert.ok(session.body.customToken);
-  const r=await fetch(`http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=emulator`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:session.body.customToken,returnSecureToken:true})});const signed=await r.json();assert.equal(r.status,200);
-  const recovered=await call('GET','/v1/me',{token:signed.idToken});assert.equal(recovered.body.profile.uid,original.uid);assert.equal(recovered.body.profile.phone,original.phone);
+  const session=await call('POST','/v1/guest/session',null,{email:original.email.toUpperCase(),phone:'0700999888'});
+  assert.equal(session.status,200);assert.ok(session.body.sessionToken);
+  assert.equal(session.body.profile.uid,original.uid);
+  assert.equal(session.body.profile.phone,'0700999888');
+  const recovered=await call('GET','/v1/me',{token:session.body.sessionToken,guest:true});
+  assert.equal(recovered.body.profile.uid,original.uid);
+  assert.equal(recovered.body.profile.phone,'0700999888');
+  guest.token=session.body.sessionToken;
 });
 
 test('method discounts choose the greater percentage, including zero, equality and full discount',async()=>{
@@ -814,9 +816,8 @@ test('plate formatting preserves zeros, foreign grouping and provisional numbers
 
 test("manual verified association shares the reservation and earns once under the active program", async () => {
   const db = getFirestore();
-  const owner = await identity();
-  const email = owner.uid.toLowerCase()+"@example.com";
-  await call("POST","/v1/guest/session",owner,{email,phone:input.phone});
+  const email = "linked-guest@example.com";
+  const owner = await guestOf(email);
   const lookup = () => call("POST","/v1/admin/customer-match",staff,{email});
   assert.equal((await lookup()).body.match.uid,owner.uid);
   const details = {...require("../lib/booking-details").emptyDetails("Client Test",email),carModel:"Dacia",carType:"Standard",address:"Strada 12",county:"Iași",city:"Iași"};

@@ -9,7 +9,7 @@ const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@fir
 const { doc, getDoc, setDoc, collection, query, where, limit, getDocs } = require('firebase/firestore');
 const { createApp } = require('../lib/app');
 const projectId = 'demo-parcare-iasi';
-let environment, server, base, alice, bob;
+let environment, server, base, alice, bob, guest;
 
 async function identity(email) {
   const host = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -21,7 +21,8 @@ async function identity(email) {
   return { uid: result.localId, token: result.idToken };
 }
 async function request(method, route, who, data, extra = {}) {
-  const response = await fetch(base+route, {method,headers:{'Content-Type':'application/json',...(who?{Authorization:`Bearer ${who.token}`} : {}),...extra},body:data?JSON.stringify(data):undefined});
+  const authorization = who ? {Authorization: `${who.guest ? 'Guest' : 'Bearer'} ${who.token}`} : {};
+  const response = await fetch(base+route, {method,headers:{'Content-Type':'application/json',...authorization,...extra},body:data?JSON.stringify(data):undefined});
   return {status:response.status,body:await response.json()};
 }
 const contact = {email:'guest@example.com',phone:'0700123456'};
@@ -61,23 +62,31 @@ test('meta has no database dependency; unauthenticated and email-header access a
   assert.equal((await request('GET','/v1/me',{token:'forged'})).status,401);
   assert.equal((await request('GET','/v1/meta',null,null,{Origin:'https://untrusted.invalid'})).status,403);
 });
-test('guest session restores its profile, validates payload and returns a recovery token by email', async () => {
-  const a = await request('POST','/v1/guest/session',alice,contact);
-  assert.equal(a.status,200); assert.equal(a.body.profile.uid,alice.uid);
-  const again = await request('POST','/v1/guest/session',alice,{email:'different@example.com',phone:'0700999999'});
-  assert.deepEqual(again.body.profile,a.body.profile);
-  const b = await request('POST','/v1/guest/session',bob,contact);
-  assert.equal(b.status,200); assert.ok(b.body.customToken);
-  assert.ok((await request('POST','/v1/guest/session',bob,contact)).body.customToken);
-  assert.equal((await request('POST','/v1/guest/session',alice,{...contact,uid:bob.uid})).status,400);
-  assert.equal((await request('POST','/v1/guest/session',alice,{email:'bad',phone:'x'})).status,400);
-  assert.equal((await request('GET','/v1/me',alice)).body.profile.email,contact.email);
+test('guest session is opened by email and kept with a local token', async () => {
+  const a = await request('POST','/v1/guest/session',null,{email:contact.email,phone:contact.phone});
+  assert.equal(a.status,200);
+  assert.equal(a.body.profile.email,contact.email);
+  assert.equal(a.body.profile.phone,contact.phone);
+  assert.ok(a.body.sessionToken);
+  guest = {guest:true, token:a.body.sessionToken, uid:a.body.profile.uid};
+  const again = await request('POST','/v1/guest/session',null,{email:contact.email.toUpperCase(),phone:'0700999888'});
+  assert.equal(again.body.profile.uid, guest.uid);
+  assert.equal(again.body.profile.phone,'0700999888');
+  assert.notEqual(again.body.sessionToken, guest.token);
+  assert.equal((await request('GET','/v1/me',guest)).status,401);
+  guest.token = again.body.sessionToken;
+  assert.equal((await request('GET','/v1/me',guest)).body.profile.email,contact.email);
+  assert.equal((await request('GET','/v1/me',guest)).body.profile.phone,'0700999888');
+  const other = await request('POST','/v1/guest/session',null,{email:'other-guest@example.com',phone:contact.phone});
+  assert.notEqual(other.body.profile.uid, guest.uid);
+  assert.equal((await request('POST','/v1/guest/session',null,{email:contact.email})).status,400);
+  assert.equal((await request('POST','/v1/guest/session',null,{email:'bad',phone:'x'})).status,400);
 });
 test('profile edit rejects stale revisions and attempts to change ownership', async () => {
-  const a = await request('PATCH','/v1/me',alice,{name:'Ana Iasi',expectedRevision:1});
+  const a = await request('PATCH','/v1/me',guest,{name:'Ana Iasi',expectedRevision:1});
   assert.equal(a.status,200); assert.equal(a.body.profile.revision,2);
-  assert.equal((await request('PATCH','/v1/me',alice,{name:'Stale',expectedRevision:1})).status,409);
-  assert.equal((await request('PATCH','/v1/me',alice,{uid:bob.uid,expectedRevision:2})).status,400);
+  assert.equal((await request('PATCH','/v1/me',guest,{name:'Stale',expectedRevision:1})).status,409);
+  assert.equal((await request('PATCH','/v1/me',guest,{uid:bob.uid,expectedRevision:2})).status,400);
 });
 test('staff requires both claim and active access; disabling access works with an existing token', async () => {
   assert.equal((await request('GET','/v1/staff/session',alice)).status,403);
@@ -91,7 +100,9 @@ test('staff requires both claim and active access; disabling access works with a
   assert.equal((await request('GET','/v1/staff/session',staff)).body.session.role,'operator');
   await access.update({enabled:false});
   assert.equal((await request('GET','/v1/staff/session',staff)).status,403);
-  assert.equal((await request('POST','/v1/guest/session',staff,contact)).status,403);
+  const guestOfStaff = await request('POST','/v1/guest/session',null,{email:'operator-stage-one@example.com',phone:contact.phone});
+  assert.equal(guestOfStaff.status,200);
+  assert.notEqual(guestOfStaff.body.profile.uid, staff.uid);
 });
 test('Firestore Rules: own reads only, bounded queries, no financial or role writes, private collections denied', async () => {
   const own=environment.authenticatedContext(alice.uid,{firebase:{sign_in_provider:'anonymous'}}).firestore();

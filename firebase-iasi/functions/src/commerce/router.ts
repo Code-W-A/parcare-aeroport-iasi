@@ -3,7 +3,7 @@ import express from "express";
 import { zeroFreeDays } from "./free-days";
 import { getFirestore } from "firebase-admin/firestore";
 import { z } from "zod";
-import { ApiError, assertGuest, authenticate, staffSession } from "../access";
+import { ApiError, assertGuest, staffSession } from "../access";
 import {
   configSchema,
   emptyCustomer,
@@ -597,19 +597,10 @@ export function commerceRouter() {
       res.end();
     }),
   );
-  async function notificationIdentity(req: express.Request) {
-    const token = await authenticate(req);
-    if (
-      token.firebase.sign_in_provider !== "anonymous" &&
-      token.customerSession !== true
-    )
-      await staffSession(req);
-    return token;
-  }
   router.get(
     "/notifications/meta",
     route(async (req, res) => {
-      const user = await notificationIdentity(req);
+      const user = await assertGuest(req);
       const snap = await db().doc(`users/${user.uid}/meta/notifications`).get();
       res.json({
         meta: snap.data() || { sequence: 0, unread: 0, readThrough: 0 },
@@ -619,7 +610,7 @@ export function commerceRouter() {
   router.get(
     "/notifications",
     route(async (req, res) => {
-      const user = await notificationIdentity(req);
+      const user = await assertGuest(req);
       res.json(
         await page(
           db().collection(`users/${user.uid}/notifications`),
@@ -642,14 +633,14 @@ export function commerceRouter() {
   router.post(
     "/notifications/read-all",
     route(async (req, res) => {
-      const user = await notificationIdentity(req);
+      const user = await assertGuest(req);
       res.json({ meta: await readNotification(user.uid) });
     }),
   );
   router.post(
     "/notifications/:id/read",
     route(async (req, res) => {
-      const user = await notificationIdentity(req);
+      const user = await assertGuest(req);
       res.json({ meta: await readNotification(user.uid, id(req.params.id)) });
     }),
   );

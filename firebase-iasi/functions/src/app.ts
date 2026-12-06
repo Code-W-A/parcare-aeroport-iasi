@@ -1,12 +1,10 @@
 import { formatPlate, plateKey, validPlate, plateError } from "./license-plate";
 import express from "express";
-import { getAuth } from "firebase-admin/auth";
-import { createHash } from "node:crypto";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Timestamp, getFirestore } from "firebase-admin/firestore";
 import { z } from "zod";
 import type { GuestProfile, SavedCar } from "./contracts";
-import { ApiError, assertGuest, staffSession } from "./access";
+import { ApiError, assertGuest, hashGuestToken, staffSession } from "./access";
 import { billingOnly, emptyDetails } from "./booking-details";
 import { customerDetailsSchema } from "./commerce/domain";
 import { handleStripeWebhook } from "./commerce/online-payment";
@@ -104,6 +102,7 @@ function profileDto(
 export function createApp() {
   const app = express();
   app.disable("x-powered-by");
+  app.set("trust proxy", 1);
   app.use((req, res, next) => {
     const requestId = randomUUID();
     const started = Date.now();
@@ -142,7 +141,7 @@ export function createApp() {
     }
     res.set(
       "Access-Control-Allow-Headers",
-      "Authorization, Content-Type, Idempotency-Key",
+      "Authorization, Content-Type, Idempotency-Key, X-Client-Authorization",
     );
     res.set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -188,13 +187,11 @@ export function createApp() {
   app.post(
     "/v1/guest/session",
     route(async (req, res) => {
-      const token = await assertGuest(req);
       const input = sessionInput.parse(req.body);
+      const normalized = input.email;
       const db = getFirestore();
       const limitRef = db.doc(
-        `sessionLimits/${createHash("sha256")
-          .update(req.ip || token.uid)
-          .digest("hex")}`,
+        `sessionLimits/${createHash("sha256").update(req.ip || normalized).digest("hex")}`,
       );
       await db.runTransaction(async (tx) => {
         const s = await tx.get(limitRef),
@@ -212,72 +209,58 @@ export function createApp() {
           count: count + 1,
         });
       });
-      const ownProfile = await db.doc(`users/${token.uid}`).get();
-      if (ownProfile.exists) {
-        res.json({ profile: profileDto(token.uid, ownProfile.data()!) });
-        return;
-      }
-      const normalized = input.email.trim().toLowerCase();
-      const matches = await db
-        .collection("users")
-        .where("email", "==", normalized)
-        .limit(2)
-        .get();
-      if (matches.size > 1)
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "Există mai multe profiluri pentru acest email. Contactează echipa.",
-        );
+      const sessionToken = randomBytes(32).toString("base64url");
+      const hash = hashGuestToken(sessionToken);
       const identity = db.doc(
         `emailIdentities/${createHash("sha256").update(normalized).digest("hex")}`,
       );
-      const targetUid = await db.runTransaction(async (tx) => {
+      const opened = await db.runTransaction(async (tx) => {
         const index = await tx.get(identity);
-        if (index.exists) return index.get("uid") as string;
-        const uid = matches.docs[0]?.id || token.uid;
-        tx.create(identity, { uid });
-        return uid;
-      });
-      const identityUser = await getAuth().getUser(targetUid);
-      if (identityUser.customClaims?.role)
-        throw new ApiError(403, "FORBIDDEN", "Identitate indisponibilă.");
-      if (targetUid !== token.uid) {
-        await db.runTransaction(async tx => {
-          const [profile, currentIndex] = await tx.getAll(db.doc(`users/${targetUid}`), identity);
-          if (profile.get("email") !== normalized || currentIndex.get("uid") !== targetUid)
-            throw new ApiError(409, "CONFLICT", "Profilul a fost modificat. Reia autentificarea.");
-        });
-
-        res.json({
-          customToken: await getAuth().createCustomToken(targetUid, {
-            customerSession: true,
-          }),
-        });
-        return;
-      }
-      const ref = db.doc(`users/${token.uid}`);
-      const data = await db.runTransaction(async (transaction) => {
-        const snapshot = await transaction.get(ref);
-        if (snapshot.exists) {
-          // Session restore is not a contact change or an ownership claim by email.
-          return snapshot.data()!;
+        if (index.exists) {
+          const uid = index.get("uid") as string;
+          const profile = await tx.get(db.doc(`users/${uid}`));
+          if (!profile.exists || profile.get("email") !== normalized)
+            throw new ApiError(
+              409,
+              "CONFLICT",
+              "Profilul a fost modificat. Reia autentificarea.",
+            );
+          const previous = profile.get("sessionHash") as string | undefined;
+          tx.update(profile.ref, {
+            sessionHash: hash,
+            phone: input.phone,
+            updatedAt: Timestamp.now(),
+          });
+          tx.set(db.doc(`guestSessions/${hash}`), { uid });
+          if (previous) tx.delete(db.doc(`guestSessions/${previous}`));
+          return {
+            uid,
+            data: { ...profile.data()!, sessionHash: hash, phone: input.phone },
+          };
         }
+        const uid = randomUUID();
         const created = {
-          ...input,
+          email: normalized,
           verifiedEmail: normalized,
-          uid: token.uid,
+          phone: input.phone,
+          uid,
           kind: "guest",
           name: "",
           licensePlate: "",
           revision: 1,
+          sessionHash: hash,
           createdAt: Timestamp.now(),
           updatedAt: Timestamp.now(),
         };
-        transaction.create(ref, created);
-        return created;
+        tx.create(db.doc(`users/${uid}`), created);
+        tx.create(identity, { uid });
+        tx.set(db.doc(`guestSessions/${hash}`), { uid });
+        return { uid, data: created };
       });
-      res.json({ profile: profileDto(token.uid, data) });
+      res.json({
+        profile: profileDto(opened.uid, opened.data),
+        sessionToken,
+      });
     }),
   );
   app.get(
