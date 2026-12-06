@@ -5,6 +5,7 @@ import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebas
 import { CarFront, Eye, EyeOff } from 'lucide-react'
 import { checkStaffSession, staffAuth } from '../../lib/foundation'
 import { ConnectedAdmin } from './connected-admin'
+import { ToastProvider } from './toast'
 import type { StaffSession } from '../../lib/foundation-contracts'
 
 export function StaffAccess() {
@@ -55,7 +56,11 @@ export function StaffAccess() {
   }, [refresh])
 
   if (checking) return <main className="login"><p>Se verifică sesiunea…</p></main>
-  if (session) return <ConnectedAdmin session={session} onVerify={refresh} onLogout={() => signOut(staffAuth())} />
+  if (session) return (
+    <ToastProvider>
+      <ConnectedAdmin session={session} onVerify={refresh} onLogout={() => signOut(staffAuth())} />
+    </ToastProvider>
+  )
 
   return <main className="login"><form className="panel login-card" onSubmit={async event => {
     event.preventDefault()

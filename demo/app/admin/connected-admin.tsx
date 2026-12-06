@@ -30,6 +30,7 @@ import type {
 } from "../../lib/foundation-contracts";
 import { currency, localTime, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
+import { useToast } from "./toast";
 function adminNumberInput(
   value: number | undefined,
   onChange: (next: number | undefined) => void,
@@ -106,7 +107,7 @@ export function ConnectedAdmin({
     [menu, setMenu] = useState(false),
     [now, setNow] = useState(() => localTime()),
     [selection, setSelection] = useState<BookingRecord | "new" | null>(null);
-  const [notice, setNotice] = useState(""),
+  const toast = useToast(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
   const [search, setSearch] = useState(""),
@@ -284,7 +285,7 @@ export function ConnectedAdmin({
       old.map((item) => (item.id === b.id ? result.booking : item)),
     );
     updateOperationalBooking(result.booking);
-    setNotice("Operațiunea a fost salvată.");
+    toast.show("Operațiunea a fost salvată.");
     invalidateAdmin(["/admin/bookings", "/admin/customers", "/admin/reports"]);
   }
   async function open(id: string) {
@@ -310,7 +311,6 @@ export function ConnectedAdmin({
   function navigate(key: string) {
     setSection(key);
     setMenu(false);
-    setNotice("");
     setError("");
   }
   return (
@@ -421,11 +421,6 @@ export function ConnectedAdmin({
               </button>
             )}
           </div>
-          {notice && (
-            <p className="notice" role="status">
-              {notice}
-            </p>
-          )}
           {activeError && (
             <p className="error" role="alert">
               {activeError}
@@ -716,7 +711,7 @@ export function ConnectedAdmin({
                       a.download = "raport-parcare.csv";
                       a.click();
                       setTimeout(() => URL.revokeObjectURL(url), 1000);
-                      setNotice(
+                      toast.show(
                         "Export complet generat. Datele pot fi modificate de operatori în timpul generării.",
                       );
                     })
@@ -902,7 +897,7 @@ export function ConnectedAdmin({
           {section === "settings" && session.role === "admin" && (
             <Settings
               onSaved={() => {
-                setNotice("Setările au fost salvate.");
+                toast.show("Setările au fost salvate.");
                 setCustomerCursor("");
                 setCustomerPages([]);
                 clearAdminCache();
@@ -922,6 +917,7 @@ export function ConnectedAdmin({
             setPages((old) =>
               old.map((b) => (b.id === booking.id ? booking : b)),
             );
+            toast.show("Rezervarea a fost salvată.");
             invalidateAdmin([
               "/admin/bookings",
               "/admin/customers",
@@ -940,6 +936,7 @@ export function ConnectedAdmin({
             setCustomerPages((old) =>
               old.map((item) => (item.id === c.id ? c : item)),
             );
+            toast.show("Fidelizarea clientului a fost actualizată.");
             invalidateAdmin(["/admin/customers"]);
           }}
           onOpen={(id) => {

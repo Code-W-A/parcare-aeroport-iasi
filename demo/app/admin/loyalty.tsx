@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { ChevronRight, X } from "lucide-react"
 import { formatTime, useModal } from "./booking-dialog"
+import { useToast } from "./toast"
 import { status, type Booking } from "./data"
 
 type Benefit = { points: number; description: string; used: boolean }
@@ -50,7 +51,7 @@ function CustomerDialog({ history, phone, benefit, onClose, onChange, onOpen }: 
   history: Booking[]; phone: string; benefit: Benefit; onClose: () => void; onChange: (benefit: Benefit) => void; onOpen: (id: string) => void
 }) {
   const dialog = useModal()
-  const [notice, setNotice] = useState("")
+  const toast = useToast()
   return (
     <dialog ref={dialog} className="booking-dialog" aria-labelledby="customer-title" onCancel={event => { event.preventDefault(); onClose() }}>
       <div className="dialog-head"><div><h2 id="customer-title">{history[0].name}</h2><p>{phone}</p></div><button className="icon-button" aria-label="Închide" onClick={onClose}><X size={20} /></button></div>
@@ -63,7 +64,7 @@ function CustomerDialog({ history, phone, benefit, onClose, onChange, onOpen }: 
             const data = new FormData(event.currentTarget)
             const description = String(data.get("benefit")).trim()
             onChange({ points: Number(data.get("points")), description, used: false })
-            setNotice(description ? "Beneficiu acordat în demo." : "Puncte actualizate.")
+            toast.show(description ? "Beneficiu acordat în demo." : "Puncte actualizate.")
           }}>
             <label>Puncte<input name="points" type="number" min="0" step="1" required defaultValue={benefit.points} /></label>
             <label>Reducere sau beneficiu<input name="benefit" defaultValue={benefit.description} placeholder="Ex. reducere 10%" /></label>
@@ -71,11 +72,10 @@ function CustomerDialog({ history, phone, benefit, onClose, onChange, onOpen }: 
               <button className="button primary">Salvează beneficiul</button>
               {benefit.description && !benefit.used && <button type="button" className="button secondary" onClick={() => {
                 onChange({ ...benefit, used: true })
-                setNotice("Beneficiu marcat ca utilizat.")
+                toast.show("Beneficiu marcat ca utilizat.")
               }}>Marchează utilizat</button>}
             </div>
           </form>
-          {notice && <p role="status" className="notice">{notice}</p>}
         </section>
         <section><h3>Istoric rezervări</h3><ul className="activity-list">{[...history].sort((a, b) => b.arrival.localeCompare(a.arrival)).map(booking =>
           <li key={booking.id}><button className="text-button" onClick={() => onOpen(booking.id)}>{booking.id} · {booking.plate}</button><small>{formatTime(booking.arrival)} · {status(booking)}</small></li>

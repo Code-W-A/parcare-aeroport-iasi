@@ -7,6 +7,7 @@ import { Loyalty } from "./loyalty"
 import { firebaseMode } from "../../lib/foundation"
 import { StaffAccess } from "./staff-access"
 import { DemoLogin } from "./demo-login"
+import { ToastProvider, useToast } from "./toast"
 import { activityLabel, bookingStates, currency, dateLabel, exportReport, localTime, minutesUntil, payments, seed, shiftDay, sources, status, type Booking } from "./data"
 
 const sections = [
@@ -69,6 +70,15 @@ export default function AdminPage() {
 }
 
 function DemoAdminPage() {
+  return (
+    <ToastProvider>
+      <DemoAdminShell />
+    </ToastProvider>
+  )
+}
+
+function DemoAdminShell() {
+  const toast = useToast()
   const [now, setNow] = useState("")
   const [bookings, setBookings] = useState<Booking[]>([])
   const [section, setSection] = useState<Section>("today")
@@ -80,7 +90,6 @@ function DemoAdminPage() {
   const [range, setRange] = useState({ from: "", to: "" })
   const [reportPreset, setReportPreset] = useState<"today" | "tomorrow" | "custom">("today")
   const [reportType, setReportType] = useState("Toate")
-  const [notice, setNotice] = useState("")
   const trigger = useRef<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -142,14 +151,13 @@ function DemoAdminPage() {
   const selected = bookings.find(booking => booking.id === selection)
   const open = (id: string) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setNotice("")
     setSelection(id)
   }
   function closeBooking() {
     setSelection(null)
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
-  const navigate = (key: Section) => { setSection(key); setMenu(false); setNotice("") }
+  const navigate = (key: Section) => { setSection(key); setMenu(false) }
 
   function saveBooking(booking: Booking, showDetails: boolean) {
     const previous = bookings.find(item => item.id === booking.id)
@@ -158,7 +166,7 @@ function DemoAdminPage() {
     setBookings(current => previous ? current.map(item => item.id === booking.id ? updated : item) : [...current, updated])
     if (!previous) setBookingNotices(current => [{ bookingId: booking.id, time: localTime(), read: false }, ...current])
     if (showDetails) setSelection(booking.id)
-    setNotice(`${label} · ${booking.id}`)
+    toast.show(`${label} · ${booking.id}`)
   }
 
   function confirmMovement(booking: Booking, field: Movement) {
@@ -206,7 +214,6 @@ function DemoAdminPage() {
             <div><h1>{sections.find(item => item.key === section)?.label}</h1><p>{descriptions[section]}</p></div>
             {(section === "today" || section === "bookings") && <button className="button primary" onClick={() => open("new")}><Plus size={18} /> Rezervare nouă</button>}
           </div>
-          {notice && <p className="notice" role="status">{notice}</p>}
           {section === "today" && (
             <>
               <div className="metrics">
@@ -360,7 +367,7 @@ function DemoAdminPage() {
           )}
         </main>
       </div>
-      {selection && <BookingDialog key={selection === "new" ? "new" : selected?.id} booking={selected} now={now} notice={notice} onClose={closeBooking} onSave={booking => saveBooking(booking, true)} />}
+      {selection && <BookingDialog key={selection === "new" ? "new" : selected?.id} booking={selected} now={now} onClose={closeBooking} onSave={booking => saveBooking(booking, true)} />}
     </div>
   )
 }

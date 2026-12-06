@@ -29,10 +29,9 @@ export function useModal() {
   return dialog
 }
 
-export function BookingDialog({ booking, now, notice, onClose, onSave }: {
+export function BookingDialog({ booking, now, onClose, onSave }: {
   booking?: Booking
   now: string
-  notice: string
   onClose: () => void
   onSave: (booking: Booking) => void
 }) {
@@ -167,7 +166,6 @@ export function BookingDialog({ booking, now, notice, onClose, onSave }: {
       ) : booking && (
         <>
           <div className="dialog-body detail-sections">
-            {notice && <p className="notice" role="status">{notice}</p>}
             <section><h3>Client și mașină</h3><dl className="form-grid details">
               <div><dt>Client</dt><dd>{booking.name}</dd></div>
               <div><dt>Telefon</dt><dd>{booking.phone}</dd></div>

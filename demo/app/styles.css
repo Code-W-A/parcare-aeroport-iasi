@@ -194,6 +194,37 @@ input[aria-invalid="true"] { border-color: #a02636; }
   .booking-dialog { inset: 0; margin: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; border-radius: 0; }
   .booking-dialog .details { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+.toast-viewport {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #c8d4f0;
+  background: #edf1ff;
+  color: #273970;
+  box-shadow: 0 10px 28px #18223824;
+  animation: toast-in 0.22s ease-out;
+}
+.toast-item span { flex: 1; font-size: 0.92rem; line-height: 1.45; }
+.toast-close { flex-shrink: 0; margin: -4px -2px 0 0; opacity: 0.7; }
+.toast-close:hover { opacity: 1; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 .settings-form { display:grid; gap:18px; padding:20px; max-width:900px; }
 .settings-form label:not(.checkbox-label) { display:grid; gap:6px; }
 .settings-form input.invalid, .settings-form select.invalid { border-color:#a02636; }
