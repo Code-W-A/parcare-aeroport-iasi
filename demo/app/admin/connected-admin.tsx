@@ -6,6 +6,7 @@ import {
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
 import { EditCustomerProfile } from "./customer-profile-form";
+import { loadCustomerProfileForEdit } from "./client-prefill";
 import { CustomerPicker } from "./customer-picker";
 import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Activity, Bell, Building2, CalendarDays, CarFront, Check, CreditCard, LogOut, Menu, Pencil, Plus, RefreshCw, Trash2, UserRound, UserRoundPlus, UserRoundSearch, X } from "lucide-react";
@@ -1165,7 +1166,7 @@ function BookingEditor({
   const [manualTotal, setManualTotal] = useState("");
   const [clientVehicles, setClientVehicles] = useState<SavedCar[]>([]);
   const [clientProfile, setClientProfile] = useState<CustomerProfile | null>(null);
-  const [editClient, setEditClient] = useState(false);
+  const [editClient, setEditClient] = useState<CustomerProfile | null>(null);
   const [values, setValues] = useState<BookingInput>(() =>
     booking
       ? {
@@ -1245,9 +1246,7 @@ function BookingEditor({
     setBusy(true);
     setError("");
     try {
-      const { profile } = await staffRequest<{ profile: CustomerProfile }>(`/admin/customers/${selectedCustomer.id}`);
-      setClientProfile(profile);
-      setEditClient(true);
+      setEditClient(await loadCustomerProfileForEdit(selectedCustomer.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Fișa clientului nu s-a încărcat.");
     } finally {
@@ -1754,16 +1753,16 @@ function BookingEditor({
         )}
       </div>
     </dialog>
-    {editClient && selectedCustomer && clientProfile && (
+    {editClient && selectedCustomer && (
       <EditCustomerProfile
-        profile={clientProfile}
-        onClose={() => setEditClient(false)}
+        profile={editClient}
+        onClose={() => setEditClient(null)}
         onSave={(details) => command(`/admin/customers/${selectedCustomer.id}`, {
-          details, customerRevision: clientProfile.customerRevision, profileRevision: clientProfile.profileRevision,
+          details, customerRevision: editClient.customerRevision, profileRevision: editClient.profileRevision,
         }, "PATCH")}
         onSaved={({ customer }) => {
           invalidateAdmin(["/admin/customers"]);
-          setEditClient(false);
+          setEditClient(null);
           chooseClient(customer);
         }}
       />
@@ -2249,8 +2248,7 @@ function CustomerEditor({
     setBusy(true);
     setError("");
     try {
-      const result = await staffRequest<{ profile: CustomerProfile }>(`/admin/customers/${customer.id}`);
-      setEditProfile(result.profile);
+      setEditProfile(await loadCustomerProfileForEdit(customer.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Fișa clientului nu s-a încărcat.");
     } finally {
