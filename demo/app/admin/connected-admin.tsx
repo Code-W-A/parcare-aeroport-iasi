@@ -37,6 +37,7 @@ import { currency, localTime, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
 import { ParkingOccupancy } from "./parking-occupancy";
+import { useConfirmation } from "./confirmation";
 function adminNumberInput(
   value: number | undefined,
   onChange: (next: number | undefined) => void,
@@ -126,6 +127,7 @@ export function ConnectedAdmin({
   onLogout: () => Promise<void>;
   onVerify: () => Promise<void>;
 }) {
+  const confirmAction = useConfirmation();
   const [section, setSection] = useState("today"),
     [menu, setMenu] = useState(false),
     [now, setNow] = useState(() => localTime()),
@@ -329,6 +331,8 @@ export function ConnectedAdmin({
     );
   }
   async function mutate(b: BookingRecord, action: string, reason = "") {
+    const title = action === "arrive" ? "Confirmă sosirea?" : "Confirmă plecarea?";
+    if (!await confirmAction(title, `${b.code} · ${b.licensePlate} · ${b.name}`)) return;
     const result = await command<{ booking: BookingRecord }>(
       `/admin/bookings/${b.id}/${action}`,
       { expectedRevision: b.revision, reason },
@@ -474,7 +478,7 @@ export function ConnectedAdmin({
                 {section === "today"
                   ? "Sosiri, plecări și restanțe. Confirmările sunt înregistrate de personal."
                   : section === "occupancy"
-                    ? "Ocupare curentă, pe baza sosirilor și plecărilor confirmate."
+                    ? "Ocuparea curentă și estimarea rezervărilor pentru o zi."
                     : "Date salvate în evidența parcării."}
               </p>
             </div>
@@ -1185,6 +1189,7 @@ function BookingEditor({
   onClose: () => void;
   onSaved: (b: BookingRecord) => void;
 }) {
+  const confirmAction = useConfirmation();
   const dialog = useModal(),
     command = useCommand();
   const [current, setCurrent] = useState(booking),
@@ -1314,6 +1319,22 @@ function BookingEditor({
         if (!values.customerDetails) throw new Error("Completează datele clientului, inclusiv emailul.");
         const message = Object.values(detailErrors(values.customerDetails))[0];
         if (message) throw new Error(message);
+      }
+      if (!allowOverCapacity) {
+        const titles: Record<string, string> = {
+          edit: current ? "Salvează modificările rezervării?" : "Creează rezervarea?",
+          confirm: "Confirmă cererea de rezervare?",
+          arrive: "Confirmă sosirea?",
+          depart: "Confirmă plecarea?",
+          "payment-at-site": "Înregistrează plata?",
+          cancel: "Confirmă anularea rezervării?",
+          "reject-cancellation": "Respinge cererea de anulare?",
+        };
+        const amount = action === "payment-at-site" && current
+          ? ` · ${currency.format(current.pricing.totalBani / 100)}` : "";
+        const accepted = await confirmAction(titles[action] || "Confirmă operațiunea?",
+          `${current?.code || "Rezervare nouă"} · ${formatted.licensePlate} · ${formatted.name}${amount}`);
+        if (!accepted) return;
       }
       const result = await command<{ booking: BookingRecord }>(
         current
@@ -1968,6 +1989,7 @@ function settingsBody(values: BookingConfig) {
   return body;
 }
 function Settings({ onSaved }: { onSaved: () => void }) {
+  const confirmAction = useConfirmation();
   const resource = useAdminResource<{ config: BookingConfig }>(
       "/config",
       900_000,
@@ -2006,12 +2028,14 @@ function Settings({ onSaved }: { onSaved: () => void }) {
           setError("");
           if (Object.keys(problems).length) return;
           setBusy(true);
-          void command<{ config: BookingConfig }>(
+          void confirmAction("Salvează setările?", "Confirmă modificările tarifelor și setărilor parcării.")
+            .then((accepted) => accepted ? command<{ config: BookingConfig }>(
             "/admin/config",
             settingsBody(values),
             "PUT",
-          )
+          ) : null)
             .then((result) => {
+              if (!result) return;
               setValues(result.config);
               setFieldErrors({});
               onSaved();
@@ -2268,6 +2292,7 @@ function CustomerEditor({
   onOpen: (id: string) => void;
   onBook: (customer: LoyaltyRecord) => void;
 }) {
+  const confirmAction = useConfirmation();
   const dialog = useModal(),
     command = useCommand(),
     [cursor, setCursor] = useState(""),
@@ -2373,16 +2398,22 @@ function CustomerEditor({
             const data = new FormData(event.currentTarget);
             setBusy(true);
             setError("");
-            void command<{ loyalty: LoyaltyRecord }>(
+            const points = Number(data.get("points"));
+            const benefit = String(data.get("benefit"));
+            const reason = String(data.get("reason"));
+            void confirmAction("Salvează ajustarea de fidelizare?",
+              `${customer.name} · ${points > 0 ? "+" : ""}${points} puncte · ${benefit === "grant" ? "acordă beneficiu" : benefit === "consume" ? "retrage beneficiu" : "păstrează beneficiul"} · ${reason}`)
+              .then((accepted) => accepted ? command<{ loyalty: LoyaltyRecord }>(
               `/admin/customers/${customer.id}/loyalty-adjustments`,
               {
                 expectedRevision: customer.revision,
-                pointsDelta: Number(data.get("points")),
-                benefitAction: data.get("benefit"),
-                reason: data.get("reason"),
+                pointsDelta: points,
+                benefitAction: benefit,
+                reason,
               },
-            )
+            ) : null)
               .then((result) => {
+                if (!result) return;
                 onSaved(result.loyalty);
                 invalidateAdmin(["/ledger"]);
                 void ledger.refresh();

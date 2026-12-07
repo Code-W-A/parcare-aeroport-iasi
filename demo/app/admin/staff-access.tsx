@@ -6,6 +6,7 @@ import { CarFront, Eye, EyeOff } from 'lucide-react'
 import { checkStaffSession, staffAuth } from '../../lib/foundation'
 import { ConnectedAdmin } from './connected-admin'
 import { ToastProvider } from './toast'
+import { ConfirmationProvider } from './confirmation'
 import type { StaffSession } from '../../lib/foundation-contracts'
 
 export function StaffAccess() {
@@ -58,7 +59,7 @@ export function StaffAccess() {
   if (checking) return <main className="login"><p>Se verifică sesiunea…</p></main>
   if (session) return (
     <ToastProvider>
-      <ConnectedAdmin session={session} onVerify={refresh} onLogout={() => signOut(staffAuth())} />
+      <ConfirmationProvider><ConnectedAdmin session={session} onVerify={refresh} onLogout={() => signOut(staffAuth())} /></ConfirmationProvider>
     </ToastProvider>
   )
 

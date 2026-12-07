@@ -16,7 +16,7 @@ import {
   normalize,
 } from "./domain";
 import type { Page, ReportMovement } from "../contracts";
-import { getConfig } from "./service";
+import { getConfig, nextCalendarDay, peakDuring } from "./service";
 export type Params = Record<string, unknown>;
 const text = (p: Params, key: string) =>
   typeof p[key] === "string" ? (p[key] as string) : "";
@@ -334,6 +334,47 @@ export async function parkingOccupancy() {
     items,
     capacity: capacity && Number.isInteger(capacity) && capacity > 0 ? capacity : null,
     updatedAt: present.readTime.toDate().toISOString(),
+  };
+}
+export async function parkingForecast(p: Params) {
+  const day = text(p, "day");
+  if (!day) throw new ApiError(400, "VALIDATION_ERROR", "Alege o dată.");
+  dayRange({ from: day, to: day });
+  if (day < localTime(new Date()).slice(0, 10))
+    throw new ApiError(400, "VALIDATION_ERROR", "Alege ziua curentă sau o dată viitoare.");
+  const start = localInstant(day + "T00:00");
+  const end = localInstant(nextCalendarDay(day) + "T00:00");
+  const [snapshot, config] = await Promise.all([
+    getFirestore().collection("bookings").where("arrivalAt", "<", end).get(),
+    getConfig(),
+  ]);
+  const rows = snapshot.docs.filter((doc) => {
+    const data = doc.data();
+    return ["requested", "pending_payment", "confirmed"].includes(data.bookingStatus) &&
+      data.movementStatus !== "departed" &&
+      data.departureAt instanceof Timestamp &&
+      data.departureAt.toMillis() > start.toMillis();
+  });
+  const items = rows.map((doc) => {
+    const data = doc.data();
+    return {
+      id: doc.id,
+      licensePlate: formatPlate(data.licensePlate || ""),
+      code: data.code || "",
+      source: data.source || "",
+      paymentStatus: data.paymentStatus || "",
+      bookingStatus: data.bookingStatus,
+      arrivalAt: iso(data.arrivalAt),
+      departureAt: iso(data.departureAt),
+    };
+  });
+  items.sort((a, b) => (a.arrivalAt || "").localeCompare(b.arrivalAt || "") || a.id.localeCompare(b.id));
+  const capacity = config.capacity;
+  return {
+    day, items,
+    occupiedCount: peakDuring(rows, start.toMillis(), end.toMillis()),
+    capacity: capacity && Number.isInteger(capacity) && capacity > 0 ? capacity : null,
+    updatedAt: snapshot.readTime.toDate().toISOString(),
   };
 }
 export function reportQuery(p: Params) {

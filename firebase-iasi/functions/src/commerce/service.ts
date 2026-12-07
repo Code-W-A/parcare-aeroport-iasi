@@ -1566,13 +1566,13 @@ export async function processNotificationJobs(max = 100) {
   return { examined: due.size, delivered };
 }
 
-function nextCalendarDay(day: string) {
+export function nextCalendarDay(day: string) {
   const [year, month, date] = day.split("-").map(Number);
   const utc = new Date(Date.UTC(year, month - 1, date));
   utc.setUTCDate(utc.getUTCDate() + 1);
   return utc.toISOString().slice(0, 10);
 }
-function peakDuring(
+export function peakDuring(
   active: FirebaseFirestore.QueryDocumentSnapshot[],
   start: number,
   end: number,

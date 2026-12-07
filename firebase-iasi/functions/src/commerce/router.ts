@@ -42,6 +42,7 @@ import {
   ownBookings,
   page,
   parkingOccupancy,
+  parkingForecast,
   reportQuery,
   reports,
 } from "./queries";
@@ -282,6 +283,13 @@ export function commerceRouter() {
     route(async (req, res) => {
       await staffSession(req);
       res.json(await parkingOccupancy());
+    }),
+  );
+  router.get(
+    "/admin/occupancy-forecast",
+    route(async (req, res) => {
+      await staffSession(req);
+      res.json(await parkingForecast(req.query));
     }),
   );
   router.get(

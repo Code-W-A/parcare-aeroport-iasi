@@ -190,6 +190,44 @@ before(async () => {
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
 });
+test("daily occupancy forecast uses simultaneous peak and includes all active reservations", async () => {
+  const db = getFirestore();
+  const path = "/v1/admin/occupancy-forecast?day=2027-03-28";
+  assert.equal((await call("GET", path)).status, 401);
+  assert.equal((await call("GET", path, guest)).status, 403);
+  assert.equal((await call("GET", "/v1/admin/occupancy-forecast?day=2027-02-30", staff)).status, 400);
+  const batch = db.batch();
+  const refs = [];
+  function add(id, arrival, departure, status = "confirmed", movement = "waiting") {
+    const ref = db.doc(`bookings/forecast-test-${id}`);
+    refs.push(ref);
+    batch.set(ref, {
+      arrivalAt: localInstant(arrival), departureAt: localInstant(departure),
+      bookingStatus: status, movementStatus: movement, licensePlate: `IS ${id} TEST`,
+      code: id, source: "manual", paymentStatus: "unpaid",
+    });
+  }
+  add("first", "2027-03-27T23:00", "2027-03-28T10:00");
+  add("next", "2027-03-28T10:00", "2027-03-29T00:00", "requested");
+  add("hold", "2027-03-28T11:00", "2027-03-28T12:00", "pending_payment");
+  add("cancelled", "2027-03-28T10:00", "2027-03-28T12:00", "cancelled");
+  add("departed", "2027-03-28T10:00", "2027-03-28T12:00", "confirmed", "departed");
+  for (let n = 0; n < 55; n++)
+    add(`extra${n}`, "2027-03-28T13:00", "2027-03-28T14:00");
+  await batch.commit();
+  try {
+    const result = await call("GET", path, operator);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.items.length, 58);
+    assert.equal(result.body.occupiedCount, 56);
+    assert.deepEqual(result.body.items.filter((item) => ["first", "next", "hold"].includes(item.code)).map((item) => item.bookingStatus), ["confirmed", "requested", "pending_payment"]);
+    assert.equal((await call("GET", "/v1/admin/occupancy-forecast?day=2027-10-31", staff)).body.occupiedCount, 0);
+  } finally {
+    const cleanup = db.batch();
+    refs.forEach((ref) => cleanup.delete(ref));
+    await cleanup.commit();
+  }
+});
 test("settings are administrator-only, revisioned, validated and idempotent; DST is explicit", async () => {
   assert.equal((await call("GET", "/v1/config")).body.config.configured, false);
   const body = {

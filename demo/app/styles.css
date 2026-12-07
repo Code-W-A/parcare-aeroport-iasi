@@ -84,6 +84,8 @@ input, select { background: white; border: 1px solid #cbd4e2; border-radius: 8px
 .search-field input { padding-left: 34px; }
 .table-wrap { overflow-x: auto; }
 .occupancy-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.occupancy-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.occupancy-date { width: min(220px, 100%); }
 .occupancy-table td:first-child small { margin-top: 4px; }
 table { width: 100%; border-collapse: collapse; white-space: nowrap; text-align: left; }
 th, td { padding: 12px 16px; border-top: 1px solid var(--line); }

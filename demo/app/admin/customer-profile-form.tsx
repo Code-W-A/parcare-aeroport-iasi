@@ -13,6 +13,7 @@ import { formatPlate, plateInput, plateKey, validPlate } from "../../lib/license
 import type { CustomerProfile, CustomerProfileInput, LoyaltyRecord, SavedCar } from "../../lib/foundation-contracts";
 import { useModal } from "./booking-dialog";
 import { ApiFailure } from "../../lib/foundation";
+import { useConfirmation } from "./confirmation";
 
 const blankCar = (): SavedCar => ({ id: crypto.randomUUID(), plate: "", model: "", type: "" });
 const billingFields = [
@@ -42,6 +43,7 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
     };
   });
   const [error, setError] = useState("");
+  const confirm = useConfirmation();
   const [invalid, setInvalid] = useState<string[]>([]);
   const formRef = useRef<HTMLFormElement>(null);
   const billing = values.savedBilling;
@@ -94,8 +96,10 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
         return;
       }
       setError("");
-      void onSave({ ...values, firstName: details.firstName, lastName: details.lastName,
-        email: details.email.toLowerCase(), phone: values.phone.trim(), savedBilling: billingOnly(details), cars });
+      const input = { ...values, firstName: details.firstName, lastName: details.lastName,
+        email: details.email.toLowerCase(), phone: values.phone.trim(), savedBilling: billingOnly(details), cars };
+      void confirm(initial ? "Salvează modificările clientului?" : "Adaugă clientul?", `${details.firstName} ${details.lastName} · ${cars.map((car) => car.plate).join(", ")}`)
+        .then((accepted) => { if (accepted) return onSave(input); });
     }}>
       {error && <div className="customer-validation-toast" role="alert">{error}<button type="button" aria-label="Închide notificarea" onClick={() => setError("")}>×</button></div>}
       <fieldset disabled={busy}>

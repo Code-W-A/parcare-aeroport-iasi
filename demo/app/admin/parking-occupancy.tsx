@@ -5,21 +5,29 @@ import { CarFront, Gauge, RefreshCw, SquareParking } from "lucide-react";
 import { ApiFailure, staffRequest } from "../../lib/foundation";
 import type { BookingRecord } from "../../lib/foundation-contracts";
 import { plateKey } from "../../lib/license-plate";
+import { localTime } from "./data";
 
 type OccupiedBooking = Pick<
   BookingRecord,
   "id" | "licensePlate" | "code" | "source" | "paymentStatus" | "arrivedAt"
-> & { departureAt: string | null };
+> & { departureAt: string | null; arrivalAt?: string | null; bookingStatus?: BookingRecord["bookingStatus"] };
 type Occupancy = {
   items: OccupiedBooking[];
   capacity: number | null;
   updatedAt: string;
+  occupiedCount?: number;
 };
 
 const sourceLabels: Record<BookingRecord["source"], string> = {
   app: "Aplicație",
   manual: "Manuală",
   website: "Site",
+};
+const bookingLabels: Record<BookingRecord["bookingStatus"], string> = {
+  requested: "Cerere nouă",
+  pending_payment: "Plată online în curs",
+  confirmed: "Confirmată",
+  cancelled: "Anulată",
 };
 const dateTime = new Intl.DateTimeFormat("ro-RO", {
   dateStyle: "short",
@@ -57,16 +65,25 @@ export function ParkingOccupancy({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+  const [mode, setMode] = useState<"current" | "forecast">("current");
+  const [day, setDay] = useState(() => localTime().slice(0, 10));
+  const today = localTime().slice(0, 10);
 
   useEffect(() => {
     let active = true;
     let pending = false;
+    if (mode === "forecast" && (!day || day < localTime().slice(0, 10))) {
+      setLoading(false);
+      setError("Alege ziua curentă sau o dată viitoare.");
+      return;
+    }
     async function refresh() {
       if (pending || document.visibilityState !== "visible") return;
       pending = true;
       setLoading(true);
       try {
-        const next = await staffRequest<Occupancy>("/admin/occupancy");
+        const path = mode === "current" ? "/admin/occupancy" : `/admin/occupancy-forecast?day=${encodeURIComponent(day)}`;
+        const next = await staffRequest<Occupancy>(path);
         if (!active) return;
         setData(next);
         setError("");
@@ -78,7 +95,7 @@ export function ParkingOccupancy({
           setError("Accesul la ocuparea parcării nu mai este activ.");
           onAccessLost();
         } else {
-          setError("Ocuparea parcării nu a putut fi actualizată.");
+          setError(mode === "current" ? "Ocuparea parcării nu a putut fi actualizată." : "Forecastul nu a putut fi actualizat.");
         }
       } finally {
         pending = false;
@@ -87,23 +104,42 @@ export function ParkingOccupancy({
     }
 
     void refresh();
-    const timer = window.setInterval(refresh, 15_000);
+    const timer = mode === "current" ? window.setInterval(refresh, 15_000) : undefined;
     document.addEventListener("visibilitychange", refresh);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [revision, onAccessLost]);
+  }, [revision, onAccessLost, mode, day]);
 
   const query = plateKey(search);
   const items = data?.items ?? [];
   const rows = query ? items.filter((row) => plateKey(row.licensePlate).includes(query)) : items;
-  const occupied = items.length;
+  const occupied = mode === "forecast" ? data?.occupiedCount ?? 0 : items.length;
   const capacity = data?.capacity ?? null;
 
   return (
     <>
+      <div className="occupancy-tabs" role="group" aria-label="Tip ocupare">
+        <button type="button" className={`button ${mode === "current" ? "primary" : "secondary"}`} aria-pressed={mode === "current"}
+          onClick={() => { if (mode !== "current") { setData(null); setError(""); setMode("current"); } }}>
+          Ocupare curentă
+        </button>
+        <button type="button" className={`button ${mode === "forecast" ? "primary" : "secondary"}`} aria-pressed={mode === "forecast"}
+          onClick={() => { if (mode !== "forecast") { setData(null); setError(""); setDay(localTime().slice(0, 10)); setMode("forecast"); } }}>
+          Forecast
+        </button>
+      </div>
+      {mode === "forecast" && (
+        <label className="occupancy-date">Data
+          <input type="date" min={today} value={day} onChange={(event) => {
+            setData(null);
+            setError("");
+            setDay(event.target.value);
+          }} />
+        </label>
+      )}
       <div className="occupancy-toolbar">
         <button type="button" className="button secondary" onClick={onRefresh} disabled={loading}>
           <RefreshCw size={17} aria-hidden="true" />
@@ -116,14 +152,14 @@ export function ParkingOccupancy({
         )}
       </div>
       {error && <p className="error" role="alert">{error}</p>}
-      {!data && !error && <p role="status">Se încarcă ocuparea parcării…</p>}
+      {!data && !error && <p role="status">Se încarcă {mode === "forecast" ? "forecastul" : "ocuparea parcării"}…</p>}
       {data && (
         <>
-          <div className="metrics" role="group" aria-label="Ocupare curentă">
+          <div className="metrics" role="group" aria-label={mode === "forecast" ? "Ocupare estimată" : "Ocupare curentă"}>
             <div className="panel metric">
               <span className="metric-icon green"><CarFront size={20} aria-hidden="true" /></span>
               <div>
-                <span>Mașini în parcare</span>
+                <span>{mode === "forecast" ? "Ocupare maximă simultană" : "Mașini în parcare"}</span>
                 <strong>{capacity === null ? occupied : `${occupied} / ${capacity}`}</strong>
               </div>
             </div>
@@ -137,7 +173,7 @@ export function ParkingOccupancy({
             <div className="panel metric">
               <span className="metric-icon violet"><SquareParking size={20} aria-hidden="true" /></span>
               <div>
-                <span>Locuri libere</span>
+                <span>{mode === "forecast" ? "Locuri libere minime" : "Locuri libere"}</span>
                 <strong>{capacity === null ? "—" : Math.max(0, capacity - occupied)}</strong>
               </div>
             </div>
@@ -145,8 +181,8 @@ export function ParkingOccupancy({
           {capacity === null && <p className="muted">Capacitate neconfigurată.</p>}
           <section className="panel" aria-labelledby="occupancy-list-title">
             <div className="panel-heading">
-              <h2 id="occupancy-list-title">Mașini prezente</h2>
-              <span className="muted">Afișate {rows.length} din {occupied}</span>
+              <h2 id="occupancy-list-title">{mode === "forecast" ? "Rezervări în ziua selectată" : "Mașini prezente"}</h2>
+              <span className="muted">Afișate {rows.length} din {items.length}</span>
             </div>
             <div className="filters">
               <label>
@@ -163,7 +199,8 @@ export function ParkingOccupancy({
                       <th scope="col">Rezervare</th>
                       <th scope="col">Sursă</th>
                       <th scope="col">Plată</th>
-                      <th scope="col">Sosire efectivă</th>
+                      {mode === "forecast" && <th scope="col">Stare rezervare</th>}
+                      <th scope="col">{mode === "forecast" ? "Sosire programată" : "Sosire efectivă"}</th>
                       <th scope="col">Plecare programată</th>
                     </tr>
                   </thead>
@@ -181,7 +218,8 @@ export function ParkingOccupancy({
                         <td>{row.code || "—"}</td>
                         <td>{sourceLabels[row.source] ?? "—"}</td>
                         <td>{paymentLabels[row.paymentStatus] ?? "—"}</td>
-                        <td>{formatDate(row.arrivedAt)}</td>
+                        {mode === "forecast" && <td>{row.bookingStatus ? bookingLabels[row.bookingStatus] : "—"}</td>}
+                        <td>{formatDate(mode === "forecast" ? row.arrivalAt ?? null : row.arrivedAt)}</td>
                         <td>{formatDate(row.departureAt)}</td>
                       </tr>
                     ))}
@@ -190,7 +228,7 @@ export function ParkingOccupancy({
               </div>
             ) : (
               <p className="empty">
-                {occupied ? "Nicio mașină nu corespunde căutării." : "Nicio mașină în parcare."}
+                {items.length ? "Nicio mașină nu corespunde căutării." : mode === "forecast" ? "Nicio rezervare pentru această zi." : "Nicio mașină în parcare."}
               </p>
             )}
           </section>
