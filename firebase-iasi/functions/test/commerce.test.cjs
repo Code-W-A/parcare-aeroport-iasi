@@ -1459,7 +1459,10 @@ test("administrator can permanently delete a booking and resume a mobile custome
   assert.equal((await remove(route, preview.body.token)).status, 409);
   const fresh = await call("GET", route + "/deletion-preview", staff);
   assert.equal((await remove(route, fresh.body.token, operator)).status, 403);
-  assert.equal((await remove(route, fresh.body.token)).body.done, true);
+  assert.equal((await call("POST", route + "/delete", staff, {
+    token: fresh.body.token,
+    confirmation: "ȘTERGE",
+  })).body.done, true);
   assert.equal((await remove(route, fresh.body.token)).body.done, true);
   assert.equal((await stats.get()).get("parked"), parkedBefore);
   assert.equal((await client.get()).get("points"), 10);

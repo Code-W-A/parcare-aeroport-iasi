@@ -109,7 +109,11 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
               if ((current.blockedBookings?.length || 0) > 0 || current.booking?.paymentNeedsReview) return;
               let result = { done: false };
               while (!result.done) {
-                result = await staffRequest<{ done: boolean }>(path + "/delete", "POST", { token: current.token });
+                // Older backend deployments still require this field.
+                result = await staffRequest<{ done: boolean }>(path + "/delete", "POST", {
+                  token: current.token,
+                  confirmation: "ȘTERGE",
+                });
               }
               onDeleted();
             })}>{busy ? "Se procesează…" : "Șterge"}</button>
