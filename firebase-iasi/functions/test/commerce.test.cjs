@@ -308,6 +308,13 @@ test("staff confirmation, revision conflicts and payment award points exactly on
     409,
   );
   assert.equal((await action(booking, "depart")).status, 409);
+  const occupancyPath = "/v1/admin/occupancy";
+  assert.equal((await call("GET", occupancyPath)).status, 401);
+  assert.equal((await call("GET", occupancyPath, guest)).status, 403);
+  const emptyOccupancy = await call("GET", occupancyPath, staff);
+  assert.equal(emptyOccupancy.status, 200);
+  assert.equal(emptyOccupancy.body.capacity, null);
+  assert.deepEqual(emptyOccupancy.body.items, []);
   const idem = key(),
     results = await Promise.all([
       action(booking, "payment-at-site", {}, idem),
@@ -334,10 +341,23 @@ test("staff confirmation, revision conflicts and payment award points exactly on
   booking = arrival.body.booking;
   const stats = (await call("GET", "/v1/admin/stats", staff)).body;
   assert.equal(stats.parked, 1);
+  const currentOccupancy = await call("GET", occupancyPath, operator);
+  assert.equal(currentOccupancy.status, 200);
+  assert.ok(Number.isFinite(Date.parse(currentOccupancy.body.updatedAt)));
+  assert.deepEqual(currentOccupancy.body.items, [{
+    id: booking.id,
+    licensePlate: booking.licensePlate,
+    code: booking.code,
+    source: booking.source,
+    paymentStatus: "paid_at_site",
+    arrivedAt: booking.arrivedAt,
+    departureAt: booking.departureAt,
+  }]);
   const departed = await action(booking, "depart");
   assert.equal(departed.status, 200);
   booking = departed.body.booking;
   assert.equal((await call("GET", "/v1/admin/stats", staff)).body.parked, 0);
+  assert.deepEqual((await call("GET", occupancyPath, staff)).body.items, []);
 });
 test("one-use benefits cannot be reserved concurrently; unpaid cancellation releases reservation", async () => {
   const quote = (

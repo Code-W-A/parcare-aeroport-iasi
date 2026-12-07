@@ -16,6 +16,7 @@ import {
   normalize,
 } from "./domain";
 import type { Page, ReportMovement } from "../contracts";
+import { getConfig } from "./service";
 export type Params = Record<string, unknown>;
 const text = (p: Params, key: string) =>
   typeof p[key] === "string" ? (p[key] as string) : "";
@@ -301,6 +302,39 @@ export async function operations(p: Params) {
         ? ["departureDay"]
         : [],
   );
+}
+export async function parkingOccupancy() {
+  const [present, config] = await Promise.all([
+    getFirestore()
+      .collection("bookings")
+      .where("bookingStatus", "==", "confirmed")
+      .where("movementStatus", "==", "parked")
+      .select("licensePlate", "code", "source", "paymentStatus", "arrivedAt", "departureAt")
+      .get(),
+    getConfig(),
+  ]);
+  const capacity = config.capacity;
+  const items = present.docs.map((snapshot) => {
+    const data = snapshot.data();
+    return {
+      id: snapshot.id,
+      licensePlate: formatPlate(data.licensePlate || ""),
+      code: data.code,
+      source: data.source,
+      paymentStatus: data.paymentStatus,
+      arrivedAt: iso(data.arrivedAt),
+      departureAt: iso(data.departureAt),
+    };
+  });
+  items.sort((a, b) =>
+    (a.departureAt ?? "\uffff").localeCompare(b.departureAt ?? "\uffff") ||
+    a.id.localeCompare(b.id),
+  );
+  return {
+    items,
+    capacity: capacity && Number.isInteger(capacity) && capacity > 0 ? capacity : null,
+    updatedAt: present.readTime.toDate().toISOString(),
+  };
 }
 export function reportQuery(p: Params) {
   const { from, to } = dayRange(p),

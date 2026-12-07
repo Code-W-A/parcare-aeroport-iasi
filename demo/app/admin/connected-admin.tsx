@@ -1,5 +1,5 @@
 "use client";
-import { formatPlate, validPlate, plateError } from "../../lib/license-plate";
+import { formatPlate, plateInput, validPlate, plateError } from "../../lib/license-plate";
 import {
   CustomerDetailsForm,
   CustomerDetailsReadOnly,
@@ -8,7 +8,7 @@ import { emptyDetails, detailErrors } from "../../lib/booking-details";
 import { EditCustomerProfile } from "./customer-profile-form";
 import { loadCustomerProfileForEdit } from "./client-prefill";
 import { CustomerPicker } from "./customer-picker";
-import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Activity, Bell, Building2, CalendarDays, CarFront, Check, CreditCard, LogOut, Menu, Pencil, Plus, RefreshCw, Trash2, UserRound, UserRoundPlus, UserRoundSearch, X } from "lucide-react";
 import {
   clearAdminCache,
@@ -36,6 +36,7 @@ import type {
 import { currency, localTime, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
+import { ParkingOccupancy } from "./parking-occupancy";
 function adminNumberInput(
   value: number | undefined,
   onChange: (next: number | undefined) => void,
@@ -57,6 +58,7 @@ function adminNumberInput(
 const sections = [
   ["today", "Azi"],
   ["bookings", "Rezervări"],
+  ["occupancy", "Ocupare"],
   ["clients", "Clienți"],
   ["reports", "Rapoarte"],
   ["loyalty", "Fidelizare"],
@@ -78,6 +80,21 @@ const paymentLabels = {
   unpaid: "Neachitat",
   paid_at_site: "Achitat la locație",
   paid_online: "Achitat online",
+};
+const activityLabels: Record<string, string> = {
+  request: "Cerere de rezervare",
+  create: "Rezervare creată",
+  confirm: "Rezervare confirmată",
+  edit: "Rezervare modificată",
+  "guest-edit": "Modificare de către client",
+  arrive: "Sosire confirmată",
+  depart: "Plecare confirmată",
+  "payment-at-site": "Plată înregistrată la locație",
+  "online-payment": "Plată online înregistrată",
+  "online-expired": "Plată online expirată",
+  "cancellation-request": "Cerere de anulare",
+  "reject-cancellation": "Cerere de anulare respinsă",
+  cancel: "Rezervare anulată",
 };
 const label = (b: BookingRecord) =>
   b.cancellationRequest?.status === "pending"
@@ -114,6 +131,12 @@ export function ConnectedAdmin({
     [now, setNow] = useState(() => localTime()),
     [selection, setSelection] = useState<BookingRecord | "new" | null>(null),
     [preset, setPreset] = useState<LoyaltyRecord | null>(null);
+  const [occupancyRevision, setOccupancyRevision] = useState(0);
+  const refreshOccupancy = () => setOccupancyRevision((revision) => revision + 1);
+  const handleOccupancyAccessLoss = useCallback(() => {
+    setSelection(null);
+    void onVerify();
+  }, [onVerify]);
   const toast = useToast(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -450,7 +473,9 @@ export function ConnectedAdmin({
               <p>
                 {section === "today"
                   ? "Sosiri, plecări și restanțe. Confirmările sunt înregistrate de personal."
-                  : "Date salvate în evidența parcării."}
+                  : section === "occupancy"
+                    ? "Ocupare curentă, pe baza sosirilor și plecărilor confirmate."
+                    : "Date salvate în evidența parcării."}
               </p>
             </div>
             {["today", "bookings"].includes(section) && (
@@ -470,6 +495,15 @@ export function ConnectedAdmin({
             <p className="error" role="alert">
               {activeError}
             </p>
+          )}
+          {section === "occupancy" && (
+            <ParkingOccupancy
+              revision={occupancyRevision}
+              onRefresh={refreshOccupancy}
+              onOpen={open}
+              onAccessLost={handleOccupancyAccessLoss}
+              paymentLabels={paymentLabels}
+            />
           )}
           {(section === "today" || section === "alerts") && (
             <>
@@ -1017,6 +1051,7 @@ export function ConnectedAdmin({
             setPreset(null);
             setSelection(booking);
             updateOperationalBooking(booking);
+            if (section === "occupancy") refreshOccupancy();
             setPages((old) =>
               old.map((b) => (b.id === booking.id ? booking : b)),
             );
@@ -1341,7 +1376,7 @@ function BookingEditor({
     <>
     <dialog
       ref={dialog}
-      className={`booking-dialog ${current && !editing ? "booking-view" : ""} ${!current && !selectedCustomer ? "booking-choice" : ""}`}
+      className={`booking-dialog ${!current && selectedCustomer ? "booking-create-detail" : ""} ${current && !editing ? "booking-view" : ""} ${!current && !selectedCustomer ? "booking-choice" : ""}`}
       aria-labelledby="booking-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -1355,6 +1390,11 @@ function BookingEditor({
             <div><h2 id="booking-title">Detalii rezervare</h2><p>{current.code}</p></div>
             <span className="pill" data-state={label(current)}>{label(current)}</span>
             <strong className="booking-view-name">{current.name}</strong>
+          </div>
+        ) : !current && selectedCustomer ? (
+          <div className="booking-choice-heading">
+            <span className="booking-choice-icon"><CalendarDays size={24} /></span>
+            <div><h2 id="booking-title">Rezervare nouă</h2><p>Completează rapid detaliile rezervării.</p></div>
           </div>
         ) : !current && !selectedCustomer ? (
           <div className="booking-choice-heading">
@@ -1446,6 +1486,13 @@ function BookingEditor({
         {!current && clientProfile && !clientProfile.complete && (
           <p role="status">Completează datele de contact, facturarea și cel puțin o mașină pentru a continua.</p>
         )}
+        {!current && clientProfile?.complete && !loadingCustomer && (
+          <div className="booking-create-summary">
+            <SummaryCard icon={<CarFront />} title="Mașină selectată" value={values.licensePlate || "—"} detail={[values.customerDetails?.carModel, values.customerDetails?.carType].filter(Boolean).join(" · ")} />
+            <SummaryCard icon={<CalendarDays />} title="Sosire programată" value={bookingDate(values.arrival)} />
+            <SummaryCard icon={<CalendarDays />} title="Plecare programată" value={bookingDate(values.departure)} />
+          </div>
+        )}
         {editing ? (current || (clientProfile?.complete && !loadingCustomer)) && (
           <form
             className="booking-entry"
@@ -1455,6 +1502,7 @@ function BookingEditor({
             }}
           >
             <div className="booking-entry-main">
+              {!current && <h3 className="booking-create-heading"><CalendarDays size={17} /> Detalii rezervare</h3>}
               {!current && (
                 <div className="car-picker">
                   <span>Mașină</span>
@@ -1500,7 +1548,7 @@ function BookingEditor({
                         busy || (key === "name" && !!values.customerDetails)
                       }
                       onChange={(e) =>
-                        setValues({ ...values, [key]: e.target.value })
+                        setValues({ ...values, [key]: key === "licensePlate" ? plateInput(e.target.value) : e.target.value })
                       }
                     />
                   </label>
@@ -1537,7 +1585,7 @@ function BookingEditor({
             </div>
             {!current && values.customerDetails ? (
               <fieldset>
-                <legend>Client și transfer</legend>
+                <legend><UserRound size={17} /> Client și transfer</legend>
                 <CustomerDetailsReadOnly value={values.customerDetails} />
                 <div className="form-grid">
                   <label>Persoane transfer
@@ -1583,16 +1631,10 @@ function BookingEditor({
               <button className="button primary" disabled={busy}>
                 {busy ? "Se salvează…" : "Salvează"}
               </button>
-              {current && (
-                <button
-                  type="button"
-                  className="button secondary"
-                  disabled={busy}
-                  onClick={() => setEditing(false)}
-                >
-                  Înapoi la detalii
-                </button>
-              )}
+              <button type="button" className="button secondary" disabled={busy}
+                onClick={() => current ? setEditing(false) : onClose()}>
+                {current ? "Înapoi la detalii" : "Renunță"}
+              </button>
             </div>
           </form>
         ) : (
@@ -1626,15 +1668,17 @@ function BookingEditor({
                 ]} />
                 <section className="booking-info-panel">
                   <h3><Activity size={20} /> Activitate</h3>
+                  <div className="booking-activity-scroll" tabIndex={0} role="region" aria-label="Istoric activitate">
                   <ol className="booking-timeline">
                     {auditRows.map((a) => (
-                      <li key={a.id}><strong>{a.action === "guest-edit" ? "Modificare de către client" : a.action}</strong>
+                      <li key={a.id}><strong>{activityLabels[a.action] || "Activitate înregistrată"}</strong>
                         <small>{new Date(a.createdAt).toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" })}</small>
                         {a.reason && <small>{a.reason}</small>}
                       </li>
                     ))}
                   </ol>
                   {audit.data?.nextCursor && <button className="button secondary" onClick={() => setAuditCursor(audit.data!.nextCursor!)}>Mai multă activitate</button>}
+                  </div>
                 </section>
               </div>
               {current.cancellationRequest && (
