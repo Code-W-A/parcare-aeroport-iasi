@@ -1455,7 +1455,7 @@ test("administrator can permanently delete a booking and resume a mobile custome
   assert.equal((await call("GET", route + "/deletion-preview", operator)).status, 403);
   const preview = await call("GET", route + "/deletion-preview", staff);
   await parked.update({ revision: 2 });
-  const remove = (path, token, as = staff) => call("POST", path + "/delete", as, { token, confirmation: "ȘTERGE" });
+  const remove = (path, token, as = staff) => call("POST", path + "/delete", as, { token });
   assert.equal((await remove(route, preview.body.token)).status, 409);
   const fresh = await call("GET", route + "/deletion-preview", staff);
   assert.equal((await remove(route, fresh.body.token, operator)).status, 403);

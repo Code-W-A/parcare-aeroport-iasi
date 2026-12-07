@@ -63,7 +63,7 @@ export function commerceRouter() {
   const key = (r: express.Request) => r.header("idempotency-key");
   const deletionInput = z.object({
     token: z.string().regex(/^[a-f0-9]{64}$/),
-    confirmation: z.literal("ȘTERGE"),
+    confirmation: z.literal("ȘTERGE").optional(),
   }).strict();
   for (const [resource, remove] of [
     ["bookings", deleteBooking], ["customers", deleteCustomer],

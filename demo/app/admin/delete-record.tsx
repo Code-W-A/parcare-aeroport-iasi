@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { staffRequest } from "../../lib/foundation";
+import { ApiFailure, staffRequest } from "../../lib/foundation";
 import { useModal } from "./booking-dialog";
 import { Trash2 } from "lucide-react";
 
@@ -45,7 +45,6 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
   const heading = useId();
   const active = useRef(false);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const blocked = preview?.blockedBookings || (preview?.booking?.paymentNeedsReview ? [preview.booking] : []);
@@ -67,6 +66,7 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
     try {
       await task();
     } catch (failure) {
+      if (failure instanceof ApiFailure && failure.status === 409) setPreview(null);
       setError(failure instanceof Error ? failure.message : "Operațiunea nu a putut fi finalizată.");
     } finally {
       active.current = false;
@@ -77,7 +77,7 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
   return (
     <dialog ref={dialog} aria-labelledby={heading} onCancel={(event) => {
       event.preventDefault();
-      if (!active.current) onClose();
+      if (!active.current && !busy) onClose();
     }}>
       <div className="dialog-head"><h2 id={heading}>Ștergere definitivă</h2></div>
       <div className="dialog-body">
@@ -96,33 +96,23 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
             <ul>{blocked.map((booking) => <li key={booking.code}>{booking.code} · {booking.licensePlate}</li>)}</ul>
           </div>
         )}
-        {error && <p className="error" role="alert">{error}</p>}
-        {preview && !blocked.length && (
-          <label>Scrie ȘTERGE pentru confirmare
-            <input value={value} onChange={(event) => setValue(event.target.value)} disabled={busy} autoComplete="off" />
-          </label>
-        )}
+        {error && <p className="error" role="alert">{error} Poți încerca din nou apăsând „Șterge”.</p>}
         <div className="actions">
-          <button type="button" className="button secondary" autoFocus disabled={active.current} onClick={onClose}>Renunță</button>
-          {(!preview || error || blocked.length > 0) && (
-            <button type="button" className="button secondary" disabled={busy} onClick={() => void run(async () => {
-              setValue("");
-              setPreview(null);
-              setPreview(await staffRequest<Preview>(path + "/deletion-preview"));
-            })}>Verifică datele</button>
-          )}
-          {preview && !blocked.length && (
-            <button type="button" className="button danger" disabled={busy || value !== "ȘTERGE"}
-              onClick={() => void run(async () => {
-                let result = { done: false };
-                while (!result.done) {
-                  result = await staffRequest<{ done: boolean }>(path + "/delete", "POST", {
-                    token: preview.token, confirmation: value,
-                  });
-                }
-                onDeleted();
-              })}>{busy ? "Se șterge…" : "Șterge definitiv"}</button>
-          )}
+          <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>Anulează</button>
+          <button type="button" className="button danger" disabled={busy || (!preview && !error) || blocked.length > 0}
+            onClick={() => void run(async () => {
+              if (!preview) {
+                setPreview(await staffRequest<Preview>(path + "/deletion-preview"));
+                return;
+              }
+              const current = preview;
+              if ((current.blockedBookings?.length || 0) > 0 || current.booking?.paymentNeedsReview) return;
+              let result = { done: false };
+              while (!result.done) {
+                result = await staffRequest<{ done: boolean }>(path + "/delete", "POST", { token: current.token });
+              }
+              onDeleted();
+            })}>{busy ? "Se procesează…" : "Șterge"}</button>
         </div>
       </div>
     </dialog>
