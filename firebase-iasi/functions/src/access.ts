@@ -52,7 +52,7 @@ export async function assertGuest(req: Request): Promise<GuestIdentity> {
   const link = await db.doc(`guestSessions/${hash}`).get();
   const uid = link.get("uid");
   const profile = typeof uid === "string" ? await db.doc(`users/${uid}`).get() : null;
-  if (!link.exists || !profile?.exists || profile.get("sessionHash") !== hash)
+  if (!link.exists || !profile?.exists || profile.get("deletionInProgress") || profile.get("sessionHash") !== hash)
     throw new ApiError(
       401,
       "UNAUTHENTICATED",

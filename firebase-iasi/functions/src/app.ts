@@ -267,7 +267,7 @@ export function createApp() {
         if (index.exists) {
           const uid = index.get("uid") as string;
           const profile = await tx.get(db.doc(`users/${uid}`));
-          if (!profile.exists || profile.get("email") !== normalized)
+          if (!profile.exists || profile.get("deletionInProgress") || profile.get("email") !== normalized)
             throw new ApiError(
               409,
               "CONFLICT",
@@ -292,6 +292,8 @@ export function createApp() {
         );
         const unowned = customers.docs.filter((doc) => !doc.get("ownerUid"));
         const claim = unowned.length === 1 ? unowned[0] : null;
+        if (customers.docs.some((customer) => customer.get("deletionInProgress")))
+          throw new ApiError(409, "CONFLICT", "Ștergerea definitivă este în curs.");
         const bookings = claim
           ? await tx.get(
               db
@@ -396,7 +398,7 @@ export function createApp() {
       const ref = getFirestore().doc(`users/${token.uid}`);
       const data = await getFirestore().runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
-        if (!snapshot.exists)
+        if (!snapshot.exists || snapshot.get("deletionInProgress"))
           throw new ApiError(404, "NOT_FOUND", "Profilul nu este disponibil.");
         if (snapshot.get("revision") !== expectedRevision)
           throw new ApiError(
@@ -486,7 +488,7 @@ export function createApp() {
       const ref = getFirestore().doc(`users/${token.uid}`);
       const data = await getFirestore().runTransaction(async (tx) => {
         const snapshot = await tx.get(ref);
-        if (!snapshot.exists)
+        if (!snapshot.exists || snapshot.get("deletionInProgress"))
           throw new ApiError(404, "NOT_FOUND", "Profil indisponibil.");
         if (snapshot.get("revision") !== input.expectedRevision)
           throw new ApiError(

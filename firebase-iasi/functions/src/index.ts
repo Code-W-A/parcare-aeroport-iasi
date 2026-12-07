@@ -11,5 +11,8 @@ export const api = onRequest({ secrets: ['IASI_MAIL_API_KEY'], region: 'europe-w
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { expireOnlineHolds } from './commerce/online-payment';
 import { processNotificationJobs } from './commerce/service';
-export const notificationReminders = onSchedule({schedule:'every 15 minutes',region:'europe-west1',timeZone:'Europe/Bucharest',maxInstances:1}, async () => { await processNotificationJobs(100); });
+import { resumeDeletions } from './commerce/deletion-preview';
+export const notificationReminders = onSchedule({schedule:'every 15 minutes',region:'europe-west1',timeZone:'Europe/Bucharest',maxInstances:1}, async () => {
+  await Promise.all([processNotificationJobs(100), resumeDeletions()]);
+});
 export const expireOnlinePaymentHolds = onSchedule({schedule:'every 5 minutes',region:'europe-west1',timeZone:'Europe/Bucharest',maxInstances:1}, async () => { await expireOnlineHolds(50); });

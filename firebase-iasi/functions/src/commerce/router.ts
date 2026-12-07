@@ -19,7 +19,7 @@ import {
 } from "./domain";
 import { beginOnlinePayment, expireOnlineHolds, onlinePaymentView } from "./online-payment";
 import { paymentsConfigured } from "./stripe-client";
-import { previewBookingDeletion, previewCustomerDeletion } from "./deletion-preview";
+import { deleteBooking, deleteCustomer, previewBookingDeletion, previewCustomerDeletion } from "./deletion-preview";
 import {
   availability,
   adjustLoyalty,
@@ -61,6 +61,20 @@ export function commerceRouter() {
       handler(req, res).catch(next);
     };
   const key = (r: express.Request) => r.header("idempotency-key");
+  const deletionInput = z.object({
+    token: z.string().regex(/^[a-f0-9]{64}$/),
+    confirmation: z.literal("ȘTERGE"),
+  }).strict();
+  for (const [resource, remove] of [
+    ["bookings", deleteBooking], ["customers", deleteCustomer],
+  ] as const) {
+    router.post(`/admin/${resource}/:id/delete`, route(async (req, res) => {
+      const staff = await staffSession(req);
+      if (staff.role !== "admin") throw new ApiError(403, "FORBIDDEN", "Doar administratorul poate șterge date.");
+      const { token } = deletionInput.parse(req.body);
+      res.json(await remove(id(req.params.id), token));
+    }));
+  }
   router.get(
     "/admin/bookings/:id/deletion-preview",
     route(async (req, res) => {
@@ -193,6 +207,9 @@ export function commerceRouter() {
           snap = await tx.get(ref);
         if (!snap.exists || snap.get("ownerUid") !== user.uid)
           throw new ApiError(404, "NOT_FOUND", "Rezervare indisponibilă.");
+        const owner = await tx.get(db().doc(`users/${user.uid}`));
+        if (!owner.exists || owner.get("deletionInProgress"))
+          throw new ApiError(409, "CONFLICT", "Contul nu mai este disponibil.");
         if (snap.get("bookingStatus") === "pending_payment")
           throw new ApiError(409, "CONFLICT", "Plata online este în curs. Poți relua plata sau aștepta expirarea.");
         if (snap.get("cancellationRequest.status") === "pending") return;
@@ -751,14 +768,14 @@ export function commerceRouter() {
     "/notifications/read-all",
     route(async (req, res) => {
       const user = await assertGuest(req);
-      res.json({ meta: await readNotification(user.uid) });
+      res.json({ meta: await readNotification(user.uid, undefined, true) });
     }),
   );
   router.post(
     "/notifications/:id/read",
     route(async (req, res) => {
       const user = await assertGuest(req);
-      res.json({ meta: await readNotification(user.uid, id(req.params.id)) });
+      res.json({ meta: await readNotification(user.uid, id(req.params.id), true) });
     }),
   );
   return router;

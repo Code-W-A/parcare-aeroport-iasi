@@ -43,6 +43,10 @@ import {
   reverseDay,
 } from "./free-days";
 const db = () => getFirestore();
+export function assertNotDeleting(snapshot: FirebaseFirestore.DocumentSnapshot) {
+  if (snapshot.get("deletionInProgress"))
+    throw new ApiError(409, "CONFLICT", "Ștergerea definitivă este în curs.");
+}
 export const configRef = () => db().doc("publicConfig/booking");
 export async function getConfig(): Promise<BookingConfig> {
   const s = await configRef().get();
@@ -251,11 +255,11 @@ async function prepareNotices(
       });
     });
 }
-function projection(
+export function projection(
   tx: Transaction,
   id: string,
   old: FirebaseFirestore.DocumentData | null,
-  next: FirebaseFirestore.DocumentData,
+  next: FirebaseFirestore.DocumentData | null,
 ) {
   const eligible = (b: FirebaseFirestore.DocumentData | null) =>
     b?.bookingStatus === "confirmed";
@@ -291,6 +295,10 @@ function projection(
       { merge: true },
     );
   for (const kind of ["arrival", "departure"] as const) {
+    if (!next) {
+      tx.delete(db().doc(`movements/${id}_${kind}`));
+      continue;
+    }
     const local = next[kind],
       at = next[`${kind}At`];
     tx.set(db().doc(`movements/${id}_${kind}`), {
@@ -310,7 +318,7 @@ function projection(
     });
   }
 }
-function customerWrite(tx: Transaction, customer: LoyaltyRecord) {
+export function customerWrite(tx: Transaction, customer: LoyaltyRecord) {
   tx.set(db().doc(`customers/${customer.id}`), {
     ...customer,
     searchPrefixes: prefixes(customer.name, customer.phone, customer.email),
@@ -336,11 +344,13 @@ export async function registerCustomer(
       matchingGuest(tx, input.email),
       tx.get(db().collection("customers").where("email", "==", input.email).limit(2)),
     ]);
+    if (guest) assertNotDeleting(guest);
     const owned = guest ? await ownedCustomer(tx, guest.id) : undefined;
     if (matches.size > 1 || (owned && matches.size === 1 && matches.docs[0].id !== owned.id))
       throw new ApiError(409, "CONFLICT", "Există mai multe fișe pentru acest email. Alege clientul din rezultate.");
     const existing = owned || matches.docs[0];
     if (existing) {
+      assertNotDeleting(existing);
       const { searchPrefixes, profile, ...data } = existing.data()!;
       const result = { customer: { ...data, id: existing.id } as LoyaltyRecord, created: false };
       tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
@@ -364,6 +374,7 @@ function customerProfileFields(input: CustomerProfileInput) {
 }
 
 export async function resolveCustomerProfile(tx: Transaction, customer: FirebaseFirestore.DocumentSnapshot): Promise<CustomerProfile> {
+  assertNotDeleting(customer);
   const ownerUid = customer.get("ownerUid") as string | null;
   const owner = ownerUid ? await tx.get(db().doc(`users/${ownerUid}`)) : null;
   if (ownerUid && (!owner?.exists || owner.get("kind") !== "guest"))
@@ -571,6 +582,7 @@ export async function createBooking(
       return seen.get("result");
     }
     const profile = guest ? await tx.get(db().doc(`users/${actor}`)) : null;
+    if (profile) assertNotDeleting(profile);
     if (
       guest &&
       input.savedCarId &&
@@ -597,6 +609,7 @@ export async function createBooking(
       db().doc(`customers/${customerId}`),
     );
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
+    assertNotDeleting(customerSnap);
     if (guest && !config.requestsEnabled)
       throw new ApiError(
         409,
@@ -1024,6 +1037,7 @@ export async function mutateBooking(
       db().doc(`customers/${old.customerId}`),
       configRef(),
     );
+    assertNotDeleting(customerSnap);
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
     const customer = customerSnap.data() as LoyaltyRecord;
     if (!customer)
@@ -1397,6 +1411,7 @@ export async function adjustLoyalty(
     }
     if (!snap.exists)
       throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
+    assertNotDeleting(snap);
     const old = snap.data() as LoyaltyRecord;
     assertRevision(old.revision, input.expectedRevision);
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
@@ -1485,9 +1500,14 @@ export async function adjustLoyalty(
     return result;
   });
 }
-export async function readNotification(uid: string, id?: string) {
+export async function readNotification(uid: string, id?: string, guest = false) {
   const metaRef = db().doc(`users/${uid}/meta/notifications`);
   return db().runTransaction(async (tx) => {
+    if (guest) {
+      const owner = await tx.get(db().doc(`users/${uid}`));
+      if (!owner.exists || owner.get("deletionInProgress"))
+        throw new ApiError(401, "UNAUTHENTICATED", "Sesiunea nu mai este disponibilă.");
+    }
     const metaSnap = await tx.get(metaRef);
     const meta = (metaSnap.data() || {
       sequence: 0,

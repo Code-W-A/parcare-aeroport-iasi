@@ -118,6 +118,12 @@ const fieldOverrides = [
   fieldPath,
   indexes: [],
 }));
+fieldOverrides.push(
+  { collectionGroup: "notifications", fieldPath: "bookingId", indexes: [{ order: "ASCENDING", queryScope: "COLLECTION_GROUP" }] },
+  ...["booking.id", "customer.id", "loyalty.id", "id"].map((field) => ({
+    collectionGroup: "idempotency", fieldPath: `result.${field}`, indexes: [{ order: "ASCENDING", queryScope: "COLLECTION" }],
+  })),
+);
 fs.writeFileSync(
   path.join(__dirname, "../firestore.indexes.json"),
   JSON.stringify({ indexes, fieldOverrides }, null, 2) + "\n",

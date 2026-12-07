@@ -1424,3 +1424,82 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(requested.status, 200, JSON.stringify(requested.body));
   assert.equal(requested.body.booking.customerId, created.body.booking.customerId);
 });
+
+test("administrator can permanently delete a booking and resume a mobile customer cascade", async () => {
+  const db = getFirestore();
+  const linked = await guestOf("deletion-check@example.com");
+  await getAuth().createUser({ uid: linked.uid });
+  const cid = `guest_${linked.uid}`;
+  const client = db.doc(`customers/${cid}`);
+  await client.set({ id: cid, ownerUid: linked.uid, revision: 1, name: "Client test",
+    phone: "0700000000", email: "deletion-check@example.com", reservationCount: 1, points: 15 });
+  const arrival = day(10) + "T10:00", departure = day(11) + "T10:00";
+  const record = (code, patch) => ({ code, revision: 1, customerId: cid, ownerUid: linked.uid,
+    bookingStatus: "confirmed", movementStatus: "waiting", paymentStatus: "unpaid",
+    arrivalAt: localInstant(arrival), departureAt: localInstant(departure),
+    arrivalDay: day(10), departureDay: day(11), ...patch });
+  const parked = db.doc("bookings/delete-parked");
+  await parked.set(record("TEST-PARKED", { movementStatus: "parked", loyaltyAwarded: true, loyaltyPoints: 5 }));
+  const stats = db.doc("liveStats/parking");
+  const parkedBefore = (await stats.get()).get("parked") || 0;
+  await stats.set({ parked: parkedBefore + 1 }, { merge: true });
+  await parked.collection("audit").doc("1").set({ action: "arrive" });
+  await db.doc("movements/delete-parked_arrival").set({ bookingId: parked.id });
+  await db.doc("jobs/delete-parked_departure").set({ bookingId: parked.id });
+  await client.collection("loyaltyLedger").doc("test").set({ bookingId: parked.id });
+  const inbox = db.doc(`users/${staff.uid}/meta/notifications`);
+  await inbox.set({ unread: 1, sequence: 999, readThrough: 998 });
+  await db.doc(`users/${staff.uid}/notifications/delete-test`).set({ bookingId: parked.id, sequence: 999 });
+  await db.doc("idempotency/delete-test").set({ fingerprint: "old", result: { booking: { id: parked.id } } });
+  const route = "/v1/admin/bookings/delete-parked";
+  assert.equal((await call("GET", route + "/deletion-preview", operator)).status, 403);
+  const preview = await call("GET", route + "/deletion-preview", staff);
+  await parked.update({ revision: 2 });
+  const remove = (path, token, as = staff) => call("POST", path + "/delete", as, { token, confirmation: "ȘTERGE" });
+  assert.equal((await remove(route, preview.body.token)).status, 409);
+  const fresh = await call("GET", route + "/deletion-preview", staff);
+  assert.equal((await remove(route, fresh.body.token, operator)).status, 403);
+  assert.equal((await remove(route, fresh.body.token)).body.done, true);
+  assert.equal((await remove(route, fresh.body.token)).body.done, true);
+  assert.equal((await stats.get()).get("parked"), parkedBefore);
+  assert.equal((await client.get()).get("points"), 10);
+  assert.equal((await client.get()).get("reservationCount"), 0);
+  assert.equal((await inbox.get()).get("unread"), 0);
+  for (const ref of [parked, parked.collection("audit").doc("1"),
+    db.doc("jobs/delete-parked_departure"), db.doc("movements/delete-parked_arrival"),
+    client.collection("loyaltyLedger").doc("test"), db.doc(`users/${staff.uid}/notifications/delete-test`)])
+    assert.equal((await ref.get()).exists, false, ref.path);
+  assert.equal((await db.doc("idempotency/delete-test").get()).get("result"), undefined);
+
+  const cascade = "/v1/admin/customers/" + cid;
+  const paid = db.doc("bookings/delete-online");
+  await paid.set(record("TEST-ONLINE", { paymentStatus: "paid_online" }));
+  const blocked = await call("GET", cascade + "/deletion-preview", staff);
+  assert.equal(blocked.body.blockedBookings.length, 1);
+  assert.equal((await remove(cascade, blocked.body.token)).status, 409);
+  await paid.delete();
+  for (let index = 0; index < 11; index++)
+    await db.doc(`bookings/delete-cascade-${index}`).set(record("TEST-CASCADE", { bookingStatus: "requested" }));
+  const cascadePreview = await call("GET", cascade + "/deletion-preview", staff);
+  assert.equal(cascadePreview.body.bookingCount, 11);
+  assert.equal(cascadePreview.body.customer.hasMobileAccount, true);
+  assert.equal((await remove(cascade, cascadePreview.body.token)).body.done, false);
+  assert.equal((await call("GET", "/v1/me", linked)).status, 401);
+  assert.equal((await call("GET", cascade + "/deletion-preview", staff)).body.resume, true);
+  const auth = getAuth();
+  const originalDelete = auth.deleteUser;
+  auth.deleteUser = async () => { throw new Error("Temporary Auth failure"); };
+  try {
+    assert.equal((await remove(cascade, cascadePreview.body.token)).status, 503);
+    assert.equal((await client.get()).get("deletionInProgress"), true);
+  } finally {
+    auth.deleteUser = originalDelete;
+  }
+  assert.equal((await remove(cascade, cascadePreview.body.token)).body.done, true);
+  assert.equal((await client.get()).exists, false);
+  assert.equal((await db.doc(`users/${linked.uid}`).get()).exists, false);
+  assert.equal((await db.collection("bookings").where("customerId", "==", cid).get()).empty, true);
+  assert.equal((await db.collection("guestSessions").where("uid", "==", linked.uid).get()).empty, true);
+  assert.equal((await db.collection("emailIdentities").where("uid", "==", linked.uid).get()).empty, true);
+  await assert.rejects(getAuth().getUser(linked.uid), { code: "auth/user-not-found" });
+});

@@ -1692,6 +1692,56 @@
       "collectionGroup": "idempotency",
       "fieldPath": "fingerprint",
       "indexes": []
+    },
+    {
+      "collectionGroup": "notifications",
+      "fieldPath": "bookingId",
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION_GROUP"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "idempotency",
+      "fieldPath": "result.booking.id",
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "idempotency",
+      "fieldPath": "result.customer.id",
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "idempotency",
+      "fieldPath": "result.loyalty.id",
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION"
+        }
+      ]
+    },
+    {
+      "collectionGroup": "idempotency",
+      "fieldPath": "result.id",
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION"
+        }
+      ]
     }
   ]
 }

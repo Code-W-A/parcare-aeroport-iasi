@@ -38,6 +38,7 @@ import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
 import { ParkingOccupancy } from "./parking-occupancy";
 import { useConfirmation } from "./confirmation";
+import { DeleteRecord } from "./delete-record";
 function adminNumberInput(
   value: number | undefined,
   onChange: (next: number | undefined) => void,
@@ -354,6 +355,25 @@ export function ConnectedAdmin({
     setClientRecord(null);
     setCustomer(null);
     setSelection("new");
+  }
+  function afterDeletion(message: string) {
+    setSelection(null);
+    setPreset(null);
+    setCustomer(null);
+    setClientRecord(null);
+    setCursor("");
+    setCustomerCursor("");
+    setClientCursor("");
+    setReportCursor("");
+    setPages([]);
+    setCustomerPages([]);
+    setClientPages([]);
+    setReportPages([]);
+    setOperationalPages({});
+    setOperationCursors({});
+    refreshOccupancy();
+    clearAdminCache();
+    toast.show(message);
   }
   async function open(id: string) {
     await run(async () => {
@@ -1047,6 +1067,7 @@ export function ConnectedAdmin({
           key={selection === "new" ? `new-${preset?.id || "blank"}` : selection.id}
           booking={selection === "new" ? undefined : selection}
           preset={selection === "new" ? preset : null}
+          onDeleted={session.role === "admin" ? () => afterDeletion("Rezervarea a fost ștearsă definitiv.") : undefined}
           onClose={() => {
             setPreset(null);
             setSelection(null);
@@ -1072,6 +1093,7 @@ export function ConnectedAdmin({
         <CustomerEditor
           key={customer.id}
           customer={customer}
+          onDeleted={session.role === "admin" ? () => afterDeletion("Clientul a fost șters definitiv.") : undefined}
           onClose={() => setCustomer(null)}
           onSaved={(c) => {
             setCustomer(c);
@@ -1092,6 +1114,7 @@ export function ConnectedAdmin({
         <CustomerEditor
           key={`client-${clientRecord.id}`}
           customer={clientRecord}
+          onDeleted={session.role === "admin" ? () => afterDeletion("Clientul a fost șters definitiv.") : undefined}
           onClose={() => setClientRecord(null)}
           onSaved={(c) => {
             setClientRecord(c);
@@ -1183,11 +1206,13 @@ function BookingEditor({
   preset,
   onClose,
   onSaved,
+  onDeleted,
 }: {
   booking?: BookingRecord;
   preset?: LoyaltyRecord | null;
   onClose: () => void;
   onSaved: (b: BookingRecord) => void;
+  onDeleted?: () => void;
 }) {
   const confirmAction = useConfirmation();
   const dialog = useModal(),
@@ -1738,6 +1763,10 @@ function BookingEditor({
                   {currency.format(current.paidAmountBani / 100)}.
                 </p>
               )}
+              {onDeleted && (
+                <DeleteRecord resource="bookings" id={current.id} label={`${current.code} · ${current.licensePlate}`}
+                  disabled={busy} onDeleted={onDeleted} />
+              )}
               {current.bookingStatus !== "cancelled" && (
                 <>
                   <label>
@@ -2285,12 +2314,14 @@ function CustomerEditor({
   onSaved,
   onOpen,
   onBook,
+  onDeleted,
 }: {
   customer: LoyaltyRecord;
   onClose: () => void;
   onSaved: (c: LoyaltyRecord) => void;
   onOpen: (id: string) => void;
   onBook: (customer: LoyaltyRecord) => void;
+  onDeleted?: () => void;
 }) {
   const confirmAction = useConfirmation();
   const dialog = useModal(),
@@ -2383,6 +2414,10 @@ function CustomerEditor({
         <button type="button" className="button secondary" disabled={busy} onClick={() => void openProfileEditor()}>
           Editează fișa clientului
         </button>
+        {onDeleted && (
+          <DeleteRecord resource="customers" id={customer.id} label={customer.name}
+            disabled={busy} onDeleted={onDeleted} />
+        )}
         {customer.freeDays && (
           <p>
             Progres: {customer.freeDays.progress} · Zile disponibile:{" "}
