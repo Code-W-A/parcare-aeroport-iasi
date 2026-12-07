@@ -81,6 +81,35 @@ function prepareStaffBody(method, path, body) {
     };
   return body;
 }
+function customerInput(details, phone, plates) {
+  const { billingOnly } = require("../lib/booking-details");
+  const cars = plates.map((plate, index) => ({ id: `test-car-${index}`, plate, model: details.carModel, type: details.carType }));
+  return {
+    firstName: details.firstName, lastName: details.lastName, email: details.email, phone,
+    savedBilling: billingOnly(details), cars, preferredCarId: cars[0].id,
+  };
+}
+async function configureManualCustomer(user, customerId, details, body) {
+  const { plateKey } = require("../lib/license-plate");
+  const path = `/v1/admin/customers/${customerId}`;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const loaded = await call("GET", path, user);
+    assert.equal(loaded.status, 200, JSON.stringify(loaded.body));
+    const { customerRevision, profileRevision, complete, ...profile } = loaded.body.profile;
+    const match = profile.cars.find((car) => plateKey(car.plate) === plateKey(body.licensePlate));
+    if (complete && match) return { car: match, profile };
+    const draft = customerInput({ ...details, email: profile.email || details.email }, profile.phone || body.phone, [body.licensePlate]);
+    if (complete) {
+      draft.cars = [...profile.cars, { ...draft.cars[0], id: key() }];
+      draft.preferredCarId = profile.preferredCarId;
+    }
+    const saved = await call("PATCH", path, user, { details: draft, customerRevision, profileRevision });
+    if (saved.status === 409) continue;
+    assert.equal(saved.status, 200, JSON.stringify(saved.body));
+    return { car: saved.body.profile.cars.find((car) => plateKey(car.plate) === plateKey(body.licensePlate)), profile: saved.body.profile };
+  }
+  assert.fail("Could not configure the booking fixture");
+}
 async function manualBooking(user, body, idem = key()) {
   const snapshot = body.customerId
     ? await getFirestore().doc(`customers/${body.customerId}`).get()
@@ -91,16 +120,14 @@ async function manualBooking(user, body, idem = key()) {
   );
   let customerId = body.customerId;
   if (!customerId) {
-    const registration = await call("POST", "/v1/admin/customers", user, {
-      name: body.name,
-      phone: body.phone,
-      email: details.email,
-    });
+    const registration = await call("POST", "/v1/admin/customers", user,
+      customerInput(details, body.phone, [body.licensePlate]));
     assert.equal(registration.status, 200, JSON.stringify(registration.body));
     customerId = registration.body.customer.id;
   }
+  const { car, profile } = await configureManualCustomer(user, customerId, details, body);
   return call("POST", "/v1/admin/bookings", user, {
-    ...body, customerId, customerDetails: details,
+    ...body, customerId, savedCarId: car.id, customerDetails: { ...details, email: profile.email },
   }, idem);
 }
 async function call(method, path, user, body, idem = key()) {
@@ -888,12 +915,12 @@ test("manual verified association shares the reservation and earns once under th
   const lookup = () => call("POST","/v1/admin/customer-match",staff,{email});
   assert.equal((await lookup()).body.match.uid,owner.uid);
   const details = {...require("../lib/booking-details").emptyDetails("Client Test",email),carModel:"Dacia",carType:"Standard",address:"Strada 12",county:"Iași",city:"Iași"};
-  const registration = await call("POST", "/v1/admin/customers", staff, {
-    name: "Client Test", phone: input.phone, email,
-  });
+  const registration = await call("POST", "/v1/admin/customers", staff,
+    customerInput(details, input.phone, [input.licensePlate]));
   assert.equal(registration.status, 200, JSON.stringify(registration.body));
   assert.equal(registration.body.customer.ownerUid, owner.uid);
-  const payload = {...input,arrival:day(210)+"T10:00",departure:day(211)+"T10:00",customerDetails:details,customerId:registration.body.customer.id};
+  const { car } = await configureManualCustomer(staff, registration.body.customer.id, details, input);
+  const payload = {...input,savedCarId:car.id,arrival:day(210)+"T10:00",departure:day(211)+"T10:00",customerDetails:details,customerId:registration.body.customer.id};
   const create = (body, idem=key()) => call("POST","/v1/admin/bookings",staff,body,idem);
   await db.doc("publicConfig/booking").update({loyaltyVersion:2, loyaltyEnabled:true,reservationsPerFreeDay:1,capacity:100});
   assert.equal((await create({...payload,ownerUid:other.uid})).status,400);
@@ -1217,7 +1244,8 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
   const email = "operator-client@example.com";
   const details = staffDetails("Maria Popescu", email);
-  const contact = { name: "Maria Popescu", phone: "0700888777", email };
+  const contact = customerInput(details, "0700888777", ["IS 44 MAR", "IS 45 MAR"]);
+  contact.preferredCarId = contact.cars[1].id;
   const lookup = (term) => call("GET", "/v1/admin/customer-lookup?search=" + encodeURIComponent(term), staff);
   assert.equal((await lookup(email)).body.items.length, 0);
   assert.equal((await call("POST", "/v1/admin/customers", other, contact)).status, 403);
@@ -1240,10 +1268,15 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(customerDoc.get("customerDetails"), undefined);
   assert.equal((await db.collection("customers").where("email", "==", email).get()).size, 1);
   assert.equal((await db.collection("bookings").where("customerId", "==", customerId).get()).size, 0);
-  for (const term of [contact.name, contact.phone, email])
+  for (const term of ["Maria Popescu", contact.phone, email])
     assert.ok((await lookup(term)).body.items.some((item) => item.id === customerId));
 
-  const valid = { ...input, customerDetails: details };
+  assert.equal((await register({ ...contact, email: "missing-car@example.com", cars: [] })).status, 400);
+  assert.equal((await register({ ...contact, email: "duplicate-car@example.com", cars: [
+    contact.cars[0], { ...contact.cars[1], plate: "IS44MAR" },
+  ] })).status, 400);
+  const valid = { ...input, customerDetails: details, savedCarId: "unknown-car" };
+  assert.equal((await call("POST", "/v1/admin/bookings", staff, { ...valid, customerId })).status, 409);
   assert.equal((await call("POST", "/v1/admin/bookings", staff, valid)).status, 400);
   assert.equal((await call("POST", "/v1/admin/bookings", staff, { ...valid, customerId: "missing" })).status, 404);
   const created = await manualBooking(staff, {
@@ -1271,6 +1304,15 @@ test("manual bookings require an email, reuse the client and the same email clai
   });
   assert.equal(again.status, 200, JSON.stringify(again.body));
   assert.equal(again.body.booking.customerId, created.body.booking.customerId);
+  const customerPath = `/v1/admin/customers/${customerId}`;
+  const currentProfile = (await call("GET", customerPath, staff)).body.profile;
+  const updatedContact = { ...contact, savedBilling: { ...contact.savedBilling, address: "Strada Nouă 2" } };
+  const change = {
+    details: updatedContact, customerRevision: currentProfile.customerRevision, profileRevision: currentProfile.profileRevision,
+  };
+  assert.equal((await call("PATCH", customerPath, staff, change)).status, 200);
+  assert.equal((await call("PATCH", customerPath, staff, change)).status, 409);
+  assert.equal((await call("GET", "/v1/admin/bookings/" + created.body.booking.id, staff)).body.booking.customerDetails.address, contact.savedBilling.address);
   const found = await call(
     "GET",
     "/v1/admin/customer-lookup?search=" + encodeURIComponent(email),
@@ -1287,6 +1329,8 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(session.body.profile.firstName, "Maria");
   assert.equal(session.body.profile.licensePlate, "IS 45 MAR");
   assert.equal(session.body.profile.cars[0].model, "Dacia");
+  assert.deepEqual(session.body.profile.cars.map((car) => car.id), contact.cars.map((car) => car.id));
+  assert.equal(session.body.profile.savedBilling.address, updatedContact.savedBilling.address);
   const owner = {
     uid: session.body.profile.uid,
     token: session.body.sessionToken,

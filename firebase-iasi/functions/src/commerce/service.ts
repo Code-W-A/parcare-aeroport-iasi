@@ -1,6 +1,6 @@
 import { matchingGuest } from "../email-verification";
 import { formatPlate, plateKey } from "../license-plate";
-import { billingOnly } from "../booking-details";
+import { billingOnly, cleanDetails, emptyDetails } from "../booking-details";
 import { createHash, randomUUID } from "node:crypto";
 import {
   FieldValue,
@@ -16,6 +16,8 @@ import type {
   BookingInput,
   BookingRecord,
   GuestProfile,
+  CustomerProfile,
+  CustomerProfileInput,
   SavedCar,
   LoyaltyRecord,
   NotificationMeta,
@@ -23,6 +25,8 @@ import type {
 } from "../contracts";
 import {
   assertRevision,
+  customerProfileSchema,
+  customerDetailsSchema,
   bookingDto,
   defaultConfig,
   emptyCustomer,
@@ -316,7 +320,7 @@ function customerWrite(tx: Transaction, customer: LoyaltyRecord) {
 }
 export async function registerCustomer(
   actor: string,
-  input: Pick<LoyaltyRecord, "name" | "phone" | "email">,
+  input: CustomerProfileInput,
   key: string | undefined,
 ) {
   const idem = commandRef(actor, "register-customer", key);
@@ -337,21 +341,120 @@ export async function registerCustomer(
       throw new ApiError(409, "CONFLICT", "Există mai multe fișe pentru acest email. Alege clientul din rezultate.");
     const existing = owned || matches.docs[0];
     if (existing) {
-      const { searchPrefixes, ...data } = existing.data()!;
+      const { searchPrefixes, profile, ...data } = existing.data()!;
       const result = { customer: { ...data, id: existing.id } as LoyaltyRecord, created: false };
       tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
       return result;
     }
     const id = guest ? `guest_${guest.id}` : `manual_${randomUUID()}`;
     const config = await tx.get(configRef());
-    const empty = emptyCustomer(id, input, guest?.id || null, input.email);
-    const customer = config.get("loyaltyVersion") === 2 ? initializeFreeDays(empty) : empty;
+    const name = guest?.get("name") || `${input.firstName} ${input.lastName}`;
+    const empty = emptyCustomer(id, { name, phone: guest?.get("phone") || input.phone }, guest?.id || null, input.email);
+    const loyalty = config.get("loyaltyVersion") === 2 ? initializeFreeDays(empty) : empty;
+    const customer = guest ? loyalty : { ...loyalty, profile: customerProfileFields(input) };
     customerWrite(tx, customer);
-    const result = { customer, created: true };
+    const result = { customer: loyalty, created: !guest };
     tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
     return result;
   });
 }
+function customerProfileFields(input: CustomerProfileInput) {
+  const { firstName, lastName, savedBilling, cars, preferredCarId } = input;
+  return { firstName, lastName, savedBilling, cars, preferredCarId };
+}
+
+export async function resolveCustomerProfile(tx: Transaction, customer: FirebaseFirestore.DocumentSnapshot): Promise<CustomerProfile> {
+  const ownerUid = customer.get("ownerUid") as string | null;
+  const owner = ownerUid ? await tx.get(db().doc(`users/${ownerUid}`)) : null;
+  if (ownerUid && (!owner?.exists || owner.get("kind") !== "guest"))
+    throw new ApiError(409, "CONFLICT", "Profilul asociat clientului nu este disponibil.");
+  const source = owner?.data() || customer.get("profile") || {};
+  const legacy = emptyDetails(owner?.get("name") || customer.get("name") || "");
+  const fields = {
+    firstName: source.firstName || legacy.firstName,
+    lastName: source.lastName || legacy.lastName,
+    email: owner ? owner.get("email") || "" : customer.get("email") || "",
+    phone: owner?.get("phone") || customer.get("phone") || "",
+    savedBilling: source.savedBilling || null,
+    cars: (source.cars || []).map((car: SavedCar) => ({ ...car, plate: formatPlate(car.plate || "") })),
+    preferredCarId: source.preferredCarId || null,
+  };
+  return {
+    ...fields,
+    customerRevision: customer.get("revision") ?? 0,
+    profileRevision: owner ? (owner.get("revision") ?? 0) : null,
+    complete: customerProfileSchema.safeParse(fields).success,
+  };
+}
+
+export async function updateCustomerProfile(
+  actor: string, id: string, input: CustomerProfileInput,
+  expected: { customerRevision: number; profileRevision: number | null },
+  key: string | undefined,
+) {
+  const idem = commandRef(actor, `update-customer:${id}`, key);
+  const fingerprint = hash([input, expected]);
+  const ref = db().doc(`customers/${id}`);
+  return db().runTransaction(async (tx) => {
+    const [seen, customer] = await tx.getAll(idem, ref);
+    if (seen.exists) {
+      if (seen.get("fingerprint") !== fingerprint)
+        throw new ApiError(409, "CONFLICT", "Cheia a fost folosită pentru alte date.");
+      return seen.get("result") as { customer: LoyaltyRecord; profile: CustomerProfile };
+    }
+    if (!customer.exists) throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
+    const current = await resolveCustomerProfile(tx, customer);
+    if (current.customerRevision !== expected.customerRevision || current.profileRevision !== expected.profileRevision)
+      throw new ApiError(409, "CONFLICT", "Fișa a fost modificată. Redeschide fișa pentru a vedea datele actuale.");
+    const ownerUid = customer.get("ownerUid") as string | null;
+    const ownerRef = ownerUid ? db().doc(`users/${ownerUid}`) : null;
+    const owner = ownerRef ? await tx.get(ownerRef) : null;
+    const identityRef = (email: string) => db().doc(`emailIdentities/${hashEmail(email)}`);
+    if (input.email !== current.email || input.email !== customer.get("email")) {
+      const [index, matches, users, previousIndex] = await Promise.all([
+        tx.get(identityRef(input.email)),
+        tx.get(db().collection("customers").where("email", "==", input.email).limit(2)),
+        tx.get(db().collection("users").where("email", "==", input.email).limit(2)),
+        owner && current.email ? tx.get(identityRef(current.email)) : null,
+      ]);
+      if ((index.exists && index.get("uid") !== ownerUid) ||
+          matches.docs.some((match) => match.id !== id) || users.docs.some((match) => match.id !== ownerUid))
+        throw new ApiError(409, "CONFLICT", "Emailul este asociat altui client.");
+      if (ownerUid && input.email !== current.email) {
+        tx.set(identityRef(input.email), { uid: ownerUid });
+        if (previousIndex?.get("uid") === ownerUid) tx.delete(previousIndex.ref);
+      }
+    }
+    const { profile: _profile, searchPrefixes: _prefixes, ...old } = customer.data()!;
+    const name = `${input.firstName} ${input.lastName}`;
+    const updated = { ...old, id, ownerUid: ownerUid || null, name, email: input.email,
+      phone: input.phone, revision: current.customerRevision + 1 } as LoyaltyRecord;
+    const fields = customerProfileFields(input);
+    if (ownerRef) {
+      const lastUsed = owner?.get("lastUsedCarId");
+      tx.update(ownerRef, {
+        ...fields, name, email: input.email, phone: input.phone,
+        licensePlate: input.cars.find((car) => car.id === input.preferredCarId)!.plate,
+        lastUsedCarId: input.cars.some((car) => car.id === lastUsed) ? lastUsed : null,
+        revision: current.profileRevision! + 1, updatedAt: Timestamp.now(),
+      });
+    }
+    customerWrite(tx, ownerRef ? updated : { ...updated, profile: fields } as LoyaltyRecord);
+    const result = {
+      customer: updated,
+      profile: { ...input, customerRevision: updated.revision,
+        profileRevision: current.profileRevision === null ? null : current.profileRevision + 1,
+        complete: true },
+    };
+    tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
+    return result;
+  });
+}
+
+function hashEmail(email: string) {
+  return createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
+}
+
 function scheduleReminders(
   tx: Transaction,
   id: string,
@@ -513,20 +616,29 @@ export async function createBooking(
         guest ? actor : null,
         profile?.get("email") || contactEmail,
       )) as LoyaltyRecord;
-    let updateCustomerEmail = guest && !!contactEmail;
+    const updateCustomerEmail = guest && !!contactEmail;
     if (!guest) {
-      const storedEmail = customer.email?.trim().toLowerCase();
-      if (storedEmail && storedEmail !== contactEmail)
-        throw new ApiError(409, "CONFLICT", "Emailul s-a modificat. Selectează din nou clientul.");
-      if (!storedEmail && contactEmail && !customer.ownerUid) {
-        const [matches, guestMatch] = await Promise.all([
-          tx.get(db().collection("customers").where("email", "==", contactEmail).limit(1)),
-          matchingGuest(tx, contactEmail),
-        ]);
-        if (!matches.empty || guestMatch)
-          throw new ApiError(409, "CONFLICT", "Emailul este deja asociat. Caută și selectează fișa existentă.");
-        updateCustomerEmail = true;
-      }
+      const client = await resolveCustomerProfile(tx, customerSnap);
+      if (!client.complete)
+        throw new ApiError(409, "CONFLICT", "Completează fișa clientului înainte de rezervare.");
+      if (client.email !== contactEmail)
+        throw new ApiError(409, "CONFLICT", "Fișa a fost modificată. Selectează din nou clientul.");
+      const car = client.cars.find((item) => item.id === input.savedCarId);
+      if (!car || plateKey(car.plate) !== plateKey(input.licensePlate))
+        throw new ApiError(409, "CONFLICT", "Alege o mașină salvată în fișa clientului.");
+      const details = customerDetailsSchema.parse(cleanDetails({
+        ...emptyDetails("", client.email, client.savedBilling),
+        firstName: client.firstName,
+        lastName: client.lastName,
+        carModel: car.model,
+        carType: car.type,
+        numberOfPersons: input.customerDetails!.numberOfPersons,
+        orderNotes: input.customerDetails!.orderNotes,
+      }));
+      input = {
+        ...input, name: `${client.firstName} ${client.lastName}`, phone: client.phone,
+        licensePlate: car.plate, customerDetails: details,
+      };
     }
     const linked = !guest && !!customer.ownerUid;
     if (guest) {
@@ -708,8 +820,7 @@ export async function createBooking(
     );
     const nextCustomer = {
       ...(v2 ? initializeFreeDays(customer) : customer),
-      name: input.name,
-      phone: input.phone,
+      ...(guest ? { name: input.name, phone: input.phone } : {}),
       ...(updateCustomerEmail ? { email: contactEmail } : {}),
       revision: customer.revision + 1,
       reservationCount: customer.reservationCount + (guest ? 0 : 1),
@@ -926,7 +1037,7 @@ export async function mutateBooking(
       revision: old.revision + 1,
       updatedAt: Timestamp.now(),
     };
-    let nextCustomer = {
+    const nextCustomer = {
       ...(old.loyaltyV2 ? initializeFreeDays(customer) : customer),
       revision: customer.revision + 1,
     };
@@ -1054,15 +1165,6 @@ export async function mutateBooking(
         next.licensePlate,
         next.code,
       );
-      if (!guestEdit) {
-        const email = details.customerDetails?.email?.toLowerCase().trim();
-        nextCustomer = {
-          ...nextCustomer,
-          name: next.name,
-          phone: next.phone,
-          ...(email ? { email } : {}),
-        };
-      }
     } else if (action === "confirm") {
       if (old.bookingStatus === "pending_payment")
         throw new ApiError(409, "CONFLICT", "Rezervarea online se confirmă după plată.");

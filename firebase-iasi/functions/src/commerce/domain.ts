@@ -1,7 +1,9 @@
-import { formatPlate, validPlate, plateError } from "../license-plate";
+import { formatPlate, validPlate, plateError, plateKey } from "../license-plate";
 import {
   detailErrors,
   cleanDetails,
+  billingOnly,
+  emptyDetails,
   type CustomerDetails,
 } from "../booking-details";
 import { createHash } from "node:crypto";
@@ -63,14 +65,7 @@ export const periodSchema = z.object({
   arrival: localDate,
   departure: localDate,
 });
-export const customerDetailsSchema = z
-  .object({
-    firstName: z.string().trim().max(100),
-    lastName: z.string().trim().max(100),
-    email: z.string().trim().email().max(254),
-    numberOfPersons: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    carModel: z.string().trim().max(100),
-    carType: z.string().trim().max(100),
+const billingFields = {
     billingType: z.enum(["individual", "company"]),
     address: z.string().trim().max(300),
     country: z.string().trim().max(100),
@@ -81,6 +76,16 @@ export const customerDetailsSchema = z
     companyVAT: z.string().trim().max(50),
     companyReg: z.string().trim().max(100),
     companyAddress: z.string().trim().max(300),
+};
+export const customerDetailsSchema = z
+  .object({
+    firstName: z.string().trim().max(100),
+    lastName: z.string().trim().max(100),
+    email: z.string().trim().email().max(254),
+    numberOfPersons: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    carModel: z.string().trim().max(100),
+    carType: z.string().trim().max(100),
+    ...billingFields,
     orderNotes: z.string().trim().max(1000),
   })
   .strict()
@@ -89,6 +94,39 @@ export const customerDetailsSchema = z
       ctx.addIssue({ code: "custom", path: [key], message });
   })
   .transform((value) => cleanDetails(value as CustomerDetails));
+export const customerProfileSchema = z.object({
+  firstName: z.string().trim().min(1).max(100),
+  lastName: z.string().trim().min(1).max(100),
+  email: z.string().trim().toLowerCase().email().max(254),
+  phone: phoneSchema,
+  savedBilling: z.object(billingFields).strict(),
+  cars: z.array(z.object({
+    id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    plate: z.string().refine(validPlate, plateError).transform(formatPlate),
+    model: z.string().trim().min(1).max(100),
+    type: z.string().trim().min(1).max(100),
+  }).strict()).min(1).max(50),
+  preferredCarId: z.string(),
+}).strict().superRefine((value, ctx) => {
+  const car = value.cars[0];
+  const details = {
+    ...emptyDetails("", value.email, value.savedBilling),
+    firstName: value.firstName,
+    lastName: value.lastName,
+    carModel: car?.model || "",
+    carType: car?.type || "",
+  };
+  if (new Set(value.cars.map((item) => plateKey(item.plate))).size !== value.cars.length ||
+      new Set(value.cars.map((item) => item.id)).size !== value.cars.length)
+    ctx.addIssue({ code: "custom", path: ["cars"], message: "Fiecare mașină trebuie să aibă un număr de înmatriculare unic." });
+  if (!value.cars.some((item) => item.id === value.preferredCarId))
+    ctx.addIssue({ code: "custom", path: ["preferredCarId"], message: "Selectează mașina preferată." });
+  for (const [field, message] of Object.entries(detailErrors(details)))
+    ctx.addIssue({ code: "custom", path: [field], message });
+}).transform((value) => ({
+  ...value,
+  savedBilling: billingOnly({ ...emptyDetails("", value.email), ...value.savedBilling }),
+}));
 export const inputSchema = periodSchema.extend({
   paymentMethod: z.enum(["online", "at_parking"]).optional(),
   customerDetails: customerDetailsSchema.optional(),

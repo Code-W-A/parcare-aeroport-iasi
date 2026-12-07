@@ -1,10 +1,11 @@
 "use client";
-import { formatPlate, plateKey, validPlate, plateError } from "../../lib/license-plate";
+import { formatPlate, validPlate, plateError } from "../../lib/license-plate";
 import {
   CustomerDetailsForm,
+  CustomerDetailsReadOnly,
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
-import { prefillBookingFromCustomer } from "./client-prefill";
+import { EditCustomerProfile } from "./customer-profile-form";
 import { CustomerPicker } from "./customer-picker";
 import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Activity, Bell, Building2, CalendarDays, CarFront, Check, CreditCard, LogOut, Menu, Pencil, Plus, RefreshCw, Trash2, UserRound, UserRoundPlus, UserRoundSearch, X } from "lucide-react";
@@ -24,6 +25,7 @@ import type {
   BookingConfig,
   BookingInput,
   BookingRecord,
+  CustomerProfile,
   LoyaltyRecord,
   Page,
   SavedCar,
@@ -835,9 +837,6 @@ export function ConnectedAdmin({
                   Actualizează
                 </button>
               </div>
-              <p className="cache-note">
-                Emailul din ultima rezervare identifică clientul și în aplicație.
-              </p>
               {clientPages.map((c) => (
                 <div className="customer-row" key={c.id}>
                   <button className="text-button" onClick={() => setClientRecord(c)}>
@@ -1165,8 +1164,8 @@ function BookingEditor({
   const [loadingCustomer, setLoadingCustomer] = useState(!!preset);
   const [manualTotal, setManualTotal] = useState("");
   const [clientVehicles, setClientVehicles] = useState<SavedCar[]>([]);
-  const [carMode, setCarMode] = useState<"saved" | "new">("new");
-  const [selectedCarId, setSelectedCarId] = useState("");
+  const [clientProfile, setClientProfile] = useState<CustomerProfile | null>(null);
+  const [editClient, setEditClient] = useState(false);
   const [values, setValues] = useState<BookingInput>(() =>
     booking
       ? {
@@ -1191,74 +1190,69 @@ function BookingEditor({
         },
   );
   function pickCar(car: SavedCar) {
-    const appCar = !car.id.startsWith("history-");
-    setCarMode(appCar ? "saved" : "new");
-    setSelectedCarId(appCar ? car.id : "");
     setValues((old) => ({
-      ...old,
-      licensePlate: car.plate,
-      ...(appCar
-        ? { savedCarId: car.id }
-        : { savedCarId: undefined }),
-      ...(old.customerDetails
-        ? {
-            customerDetails: {
-              ...old.customerDetails,
-              carModel: car.model,
-              carType: car.type,
-            },
-          }
-        : {}),
+      ...old, licensePlate: car.plate, savedCarId: car.id,
+      ...(old.customerDetails ? {
+        customerDetails: { ...old.customerDetails, carModel: car.model, carType: car.type },
+      } : {}),
     }));
   }
+
   useEffect(() => {
     if (current || !selectedCustomer) return;
     let active = true;
-    const client = selectedCustomer;
-    async function loadCustomer() {
-      const [history, saved] = await Promise.allSettled([
-        staffRequest<Page<BookingRecord>>(`/admin/customers/${client.id}/bookings?limit=20`),
-        staffRequest<{ vehicles: SavedCar[] }>(`/admin/customers/${client.id}/vehicles`),
-      ]);
-      if (!active) return;
-
-      const bookings = history.status === "fulfilled" ? history.value.items : [];
-      const next = prefillBookingFromCustomer(client, bookings[0]);
-      const vehicles = saved.status === "fulfilled" ? [...saved.value.vehicles] : [];
-      if (vehicles.length === 0) {
-        const used = new Set<string>();
-        for (const row of bookings) {
-          const key = plateKey(row.licensePlate);
-          if (!key || used.has(key)) continue;
-          used.add(key);
-          vehicles.push({
-            id: `history-${key}`,
-            plate: row.licensePlate,
-            model: row.customerDetails?.carModel || "",
-            type: row.customerDetails?.carType || "",
-          });
-        }
-      }
-      setClientVehicles(vehicles);
-      setValues((old) => ({ ...next, arrival: old.arrival, departure: old.departure }));
-      const car = vehicles.find((item) => plateKey(item.plate) === plateKey(next.licensePlate)) || vehicles[0];
-      if (car) pickCar(car);
-      if (history.status === "rejected" || saved.status === "rejected")
-        setError("Unele date anterioare nu s-au încărcat. Verifică și completează câmpurile afișate.");
-      setLoadingCustomer(false);
-    }
-    void loadCustomer();
+    void staffRequest<{ profile: CustomerProfile }>(`/admin/customers/${selectedCustomer.id}`)
+      .then(({ profile }) => {
+        if (!active) return;
+        const car = profile.cars.find((item) => item.id === profile.preferredCarId);
+        setClientProfile(profile);
+        setClientVehicles(profile.cars);
+        setValues((old) => ({
+          ...old,
+          name: `${profile.firstName} ${profile.lastName}`.trim(),
+          phone: profile.phone,
+          licensePlate: car?.plate || "",
+          savedCarId: car?.id,
+          customerDetails: {
+            ...emptyDetails("", profile.email, profile.savedBilling),
+            firstName: profile.firstName,
+            lastName: profile.lastName,
+            carModel: car?.model || "",
+            carType: car?.type || "",
+            numberOfPersons: old.customerDetails?.numberOfPersons || 1,
+            orderNotes: old.customerDetails?.orderNotes || "",
+          },
+        }));
+      })
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : "Fișa clientului nu s-a încărcat.");
+      })
+      .finally(() => { if (active) setLoadingCustomer(false); });
     return () => { active = false; };
   }, [current, selectedCustomer]);
+
   function chooseClient(client: LoyaltyRecord) {
     setPicker(null);
-    if (selectedCustomer === client) return;
     setError("");
+    setClientProfile(null);
     setClientVehicles([]);
-    setCarMode("new");
-    setSelectedCarId("");
     setLoadingCustomer(true);
-    setSelectedCustomer(client);
+    setSelectedCustomer({ ...client });
+  }
+
+  async function openClientEditor() {
+    if (!selectedCustomer || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { profile } = await staffRequest<{ profile: CustomerProfile }>(`/admin/customers/${selectedCustomer.id}`);
+      setClientProfile(profile);
+      setEditClient(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Fișa clientului nu s-a încărcat.");
+    } finally {
+      setBusy(false);
+    }
   }
   const audit = useAdminResource<Page<AuditRecord>>(
     current
@@ -1275,7 +1269,7 @@ function BookingEditor({
       );
   }, [audit.data, auditCursor]);
   async function save(action = "edit", allowOverCapacity = false) {
-    if (busy || (!current && (!selectedCustomer || loadingCustomer))) return;
+    if (busy || (!current && (!selectedCustomer || loadingCustomer || !clientProfile?.complete || !values.savedCarId))) return;
     setBusy(true);
     setError("");
     setOverCapacity(false);
@@ -1435,16 +1429,25 @@ function BookingEditor({
         {!current && selectedCustomer && (
           <div className="client-chip">
             <span>
-              <strong>{selectedCustomer.name}</strong> · {selectedCustomer.phone}
-              {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ""}
+              <strong>{clientProfile ? `${clientProfile.firstName} ${clientProfile.lastName}`.trim() : selectedCustomer.name}</strong>
+              {" · "}{clientProfile?.phone || selectedCustomer.phone}
+              {(clientProfile?.email || selectedCustomer.email) && ` · ${clientProfile?.email || selectedCustomer.email}`}
             </span>
             <button type="button" className="button secondary" disabled={busy} onClick={() => setPicker("search")}>
               Schimbă clientul
             </button>
+            {clientProfile && (
+              <button type="button" className="button secondary" disabled={busy} onClick={() => void openClientEditor()}>
+                {clientProfile.complete ? "Editează fișa clientului" : "Completează fișa clientului"}
+              </button>
+            )}
           </div>
         )}
         {loadingCustomer && <p role="status">Se încarcă datele clientului…</p>}
-        {editing ? (current || (selectedCustomer && !loadingCustomer)) && (
+        {!current && clientProfile && !clientProfile.complete && (
+          <p role="status">Completează datele de contact, facturarea și cel puțin o mașină pentru a continua.</p>
+        )}
+        {editing ? (current || (clientProfile?.complete && !loadingCustomer)) && (
           <form
             className="booking-entry"
             onSubmit={(event) => {
@@ -1462,55 +1465,13 @@ function BookingEditor({
                         key={car.id}
                         type="button"
                         className="button secondary"
-                        aria-pressed={
-                          carMode === "saved" && selectedCarId === car.id
-                        }
+                        aria-pressed={values.savedCarId === car.id}
                         onClick={() => pickCar(car)}
                       >
-                        {car.plate} · {car.model || "—"} · {car.type || "—"}
+                        {car.plate} · {car.model} · {car.type}
                       </button>
                     ))}
-                    <button
-                      type="button"
-                      className="button secondary"
-                      aria-pressed={carMode === "new"}
-                      onClick={() => {
-                        setCarMode("new");
-                        setSelectedCarId("");
-                        setValues((old) => ({
-                          ...old,
-                          savedCarId: undefined,
-                          licensePlate: "",
-                        }));
-                      }}
-                    >
-                      Mașină nouă
-                    </button>
                   </div>
-                  {(carMode === "new" || !clientVehicles.length) && (
-                    <label>
-                      Număr auto
-                      <input
-                        type="text"
-                        required
-                        value={values.licensePlate}
-                        disabled={busy}
-                        onBlur={() =>
-                          setValues((old) => ({
-                            ...old,
-                            licensePlate: formatPlate(old.licensePlate),
-                          }))
-                        }
-                        onChange={(e) =>
-                          setValues({
-                            ...values,
-                            licensePlate: e.target.value,
-                            savedCarId: undefined,
-                          })
-                        }
-                      />
-                    </label>
-                  )}
                 </div>
               )}
               <div className="form-grid">
@@ -1526,7 +1487,7 @@ function BookingEditor({
                 )
                   .filter(
                     ([key]) =>
-                      key !== "licensePlate" || !!current,
+                      !!current || !["licensePlate", "name", "phone"].includes(key),
                   )
                   .map(([key, label, type]) => (
                   <label key={key}>
@@ -1575,9 +1536,27 @@ function BookingEditor({
                 </label>
               )}
             </div>
-            {values.customerDetails ? (
+            {!current && values.customerDetails ? (
+              <fieldset>
+                <legend>Client și transfer</legend>
+                <CustomerDetailsReadOnly value={values.customerDetails} />
+                <div className="form-grid">
+                  <label>Persoane transfer
+                    <input type="number" min={1} required value={values.customerDetails.numberOfPersons || ""} onChange={(e) => {
+                      const numberOfPersons = Number(e.target.value);
+                      setValues((old) => ({ ...old, customerDetails: { ...old.customerDetails!, numberOfPersons } }));
+                    }} />
+                  </label>
+                  <label>Observații (opțional)
+                    <input maxLength={1000} value={values.customerDetails.orderNotes} onChange={(e) => {
+                      const orderNotes = e.target.value;
+                      setValues((old) => ({ ...old, customerDetails: { ...old.customerDetails!, orderNotes } }));
+                    }} />
+                  </label>
+                </div>
+              </fieldset>
+            ) : values.customerDetails ? (
               <CustomerDetailsForm
-                emailReadOnly={!current && !!selectedCustomer?.email}
                 value={values.customerDetails}
                 onChange={(customerDetails) => {
                   setValues({
@@ -1775,6 +1754,20 @@ function BookingEditor({
         )}
       </div>
     </dialog>
+    {editClient && selectedCustomer && clientProfile && (
+      <EditCustomerProfile
+        profile={clientProfile}
+        onClose={() => setEditClient(false)}
+        onSave={(details) => command(`/admin/customers/${selectedCustomer.id}`, {
+          details, customerRevision: clientProfile.customerRevision, profileRevision: clientProfile.profileRevision,
+        }, "PATCH")}
+        onSaved={({ customer }) => {
+          invalidateAdmin(["/admin/customers"]);
+          setEditClient(false);
+          chooseClient(customer);
+        }}
+      />
+    )}
     {picker && (
       <CustomerPicker
         mode={picker}
@@ -2251,6 +2244,19 @@ function CustomerEditor({
     >([]),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [editProfile, setEditProfile] = useState<CustomerProfile | null>(null);
+  async function openProfileEditor() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await staffRequest<{ profile: CustomerProfile }>(`/admin/customers/${customer.id}`);
+      setEditProfile(result.profile);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Fișa clientului nu s-a încărcat.");
+    } finally {
+      setBusy(false);
+    }
+  }
   const history = useAdminResource<Page<BookingRecord>>(
       `/admin/customers/${customer.id}/bookings?cursor=${encodeURIComponent(cursor)}`,
     ),
@@ -2283,6 +2289,7 @@ function CustomerEditor({
       );
   }, [ledger.data, ledgerCursor]);
   return (
+    <>
     <dialog
       ref={dialog}
       className="booking-dialog customer-editor"
@@ -2305,6 +2312,9 @@ function CustomerEditor({
         <div className="customer-editor-main">
         <button type="button" className="button primary" onClick={() => onBook(customer)}>
           Adaugă rezervare
+        </button>
+        <button type="button" className="button secondary" disabled={busy} onClick={() => void openProfileEditor()}>
+          Editează fișa clientului
         </button>
         {customer.freeDays && (
           <p>
@@ -2449,5 +2459,17 @@ function CustomerEditor({
         </section>
       </div>
     </dialog>
+    {editProfile && (
+      <EditCustomerProfile profile={editProfile} onClose={() => setEditProfile(null)}
+        onSave={(details) => command(`/admin/customers/${customer.id}`, {
+          details, customerRevision: editProfile.customerRevision, profileRevision: editProfile.profileRevision,
+        }, "PATCH")}
+        onSaved={({ customer: updated }) => {
+          setEditProfile(null);
+          onSaved(updated);
+        }}
+      />
+    )}
+    </>
   );
 }

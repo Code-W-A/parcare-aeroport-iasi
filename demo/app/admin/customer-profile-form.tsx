@@ -1,0 +1,194 @@
+"use client";
+
+import { useState } from "react";
+import { X } from "lucide-react";
+import { billingOnly, detailErrors, emptyDetails, type BillingDetails } from "../../lib/booking-details";
+import {
+  BUCHAREST_SECTORS,
+  ROMANIAN_COUNTIES,
+  isBucharestCounty,
+  normalizeCounty,
+} from "../../lib/romaniaLocations";
+import { formatPlate, plateKey, validPlate } from "../../lib/license-plate";
+import type { CustomerProfile, CustomerProfileInput, LoyaltyRecord, SavedCar } from "../../lib/foundation-contracts";
+import { useModal } from "./booking-dialog";
+import { ApiFailure } from "../../lib/foundation";
+
+const blankCar = (): SavedCar => ({ id: crypto.randomUUID(), plate: "", model: "", type: "" });
+const billingFields = [
+  ["address", "Adresă"], ["country", "Țară"], ["postalCode", "Cod poștal"],
+] as const;
+const companyFields = [
+  ["company", "Denumire firmă"], ["companyVAT", "CUI / CIF"],
+  ["companyReg", "Registrul Comerțului"], ["companyAddress", "Adresă firmă"],
+] as const;
+
+export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
+  initial?: CustomerProfile;
+  busy: boolean;
+  onSave: (input: CustomerProfileInput) => void | Promise<void>;
+  onBack?: () => void;
+}) {
+  const [values, setValues] = useState<CustomerProfileInput>(() => {
+    const cars = initial?.cars.length ? initial.cars : [blankCar()];
+    const savedBilling = { ...billingOnly(emptyDetails()), ...initial?.savedBilling };
+    return {
+      firstName: initial?.firstName || "", lastName: initial?.lastName || "",
+      email: initial?.email || "", phone: initial?.phone || "",
+      savedBilling: { ...savedBilling, county: normalizeCounty(savedBilling.county) || "" },
+      cars,
+      preferredCarId: cars.some((car) => car.id === initial?.preferredCarId)
+        ? initial!.preferredCarId! : cars[0].id,
+    };
+  });
+  const [error, setError] = useState("");
+  const billing = values.savedBilling;
+
+  function setBilling(patch: Partial<BillingDetails>) {
+    setValues((old) => ({ ...old, savedBilling: { ...old.savedBilling, ...patch } }));
+  }
+
+  function changeCar(id: string, patch: Partial<SavedCar>) {
+    setValues((old) => ({
+      ...old, cars: old.cars.map((car) => car.id === id ? { ...car, ...patch } : car),
+    }));
+  }
+
+  function removeCar(id: string) {
+    setValues((old) => {
+      const cars = old.cars.filter((car) => car.id !== id);
+      return { ...old, cars, preferredCarId: old.preferredCarId === id ? cars[0].id : old.preferredCarId };
+    });
+  }
+
+  return (
+    <form className="customer-picker-form" onSubmit={(event) => {
+      event.preventDefault();
+      if (busy) return;
+      const cars = values.cars.map((car) => ({ ...car, plate: formatPlate(car.plate) }));
+      const firstCar = cars[0];
+      const details = {
+        ...emptyDetails("", values.email.trim(), billing),
+        firstName: values.firstName.trim(), lastName: values.lastName.trim(),
+        carModel: firstCar.model.trim(), carType: firstCar.type.trim(),
+      };
+      const message = Object.values(detailErrors(details))[0];
+      if (message) return setError(message);
+      if (!/^\+?[\d ()-]+$/.test(values.phone.trim()) || !/^\d{9,15}$/.test(values.phone.replace(/\D/g, "")))
+        return setError("Introdu un număr de telefon valid.");
+      if (cars.some((car) => !validPlate(car.plate))) return setError("Verifică numerele de înmatriculare.");
+      if (new Set(cars.map((car) => plateKey(car.plate))).size !== cars.length)
+        return setError("Fiecare mașină trebuie să aibă un număr de înmatriculare unic.");
+      setError("");
+      void onSave({ ...values, firstName: details.firstName, lastName: details.lastName,
+        email: details.email.toLowerCase(), phone: values.phone.trim(), savedBilling: billingOnly(details), cars });
+    }}>
+      {error && <p className="notice" role="alert">{error}</p>}
+      <fieldset disabled={busy}>
+        <legend>Date de contact</legend>
+        <div className="form-grid">
+          {([["firstName", "Prenume", "text"], ["lastName", "Nume", "text"],
+            ["phone", "Telefon", "tel"], ["email", "Email", "email"]] as const).map(([field, label, type]) => (
+            <label key={field}>{label}
+              <input required type={type} value={values[field]} onChange={(event) => {
+                const value = event.target.value;
+                setValues((old) => ({ ...old, [field]: value }));
+              }} />
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Date de facturare</legend>
+        <div className="form-grid">
+          <label>Facturare
+            <select aria-label="Facturare" value={billing.billingType} onChange={(e) => setBilling({ billingType: e.target.value as BillingDetails["billingType"] })}>
+              <option value="individual">Persoană fizică</option>
+              <option value="company">Firmă</option>
+            </select>
+          </label>
+          {billingFields.map(([key, label]) => (
+            <label key={key}>{label}<input required={key !== "postalCode"} value={billing[key]} onChange={(e) => setBilling({ [key]: e.target.value })} /></label>
+          ))}
+          <label>Județ
+            <select aria-label="Județ" required value={billing.county} onChange={(e) => setBilling({ county: e.target.value, city: "" })}>
+              <option value="">Selectează județul</option>
+              {ROMANIAN_COUNTIES.map((county) => <option key={county}>{county}</option>)}
+            </select>
+          </label>
+          {isBucharestCounty(billing.county) ? (
+            <label>Sector
+              <select aria-label="Sector" required value={billing.city} onChange={(e) => setBilling({ city: e.target.value })}>
+                <option value="">Selectează sectorul</option>
+                {BUCHAREST_SECTORS.map((sector) => <option key={sector}>{sector}</option>)}
+              </select>
+            </label>
+          ) : <label>Localitate<input required value={billing.city} onChange={(e) => setBilling({ city: e.target.value })} /></label>}
+          {billing.billingType === "company" && companyFields.map(([key, label]) => (
+            <label key={key}>{label}<input required value={billing[key]} onChange={(e) => setBilling({ [key]: e.target.value })} /></label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset disabled={busy} className="customer-picker-form">
+        <legend>Mașini</legend>
+        {values.cars.map((car, index) => (
+          <fieldset key={car.id}>
+            <legend>Mașina {index + 1}</legend>
+            <div className="form-grid">
+              <label>Număr auto<input required value={car.plate} onBlur={() => changeCar(car.id, { plate: formatPlate(car.plate) })} onChange={(e) => changeCar(car.id, { plate: e.target.value })} /></label>
+              <label>Model mașină<input required maxLength={100} value={car.model} onChange={(e) => changeCar(car.id, { model: e.target.value })} /></label>
+              <label>Tip mașină<input required maxLength={100} value={car.type} onChange={(e) => changeCar(car.id, { type: e.target.value })} /></label>
+            </div>
+            <div className="actions customer-car-actions">
+              <label><input type="radio" name="preferredCarId" checked={values.preferredCarId === car.id} onChange={() => setValues((old) => ({ ...old, preferredCarId: car.id }))} /> Mașină preferată</label>
+              {values.cars.length > 1 && <button className="button secondary" type="button" onClick={() => removeCar(car.id)}>Elimină mașina</button>}
+            </div>
+          </fieldset>
+        ))}
+        <button className="button secondary" type="button" disabled={values.cars.length >= 50} onClick={() => {
+          const car = blankCar();
+          setValues((old) => ({ ...old, cars: [...old.cars, car] }));
+        }}>Adaugă mașină</button>
+      </fieldset>
+      <div className="actions">
+        <button className="button primary" disabled={busy}>{busy ? "Se salvează…" : "Salvează clientul"}</button>
+        {onBack && <button type="button" className="button secondary" disabled={busy} onClick={onBack}>Înapoi la căutare</button>}
+      </div>
+    </form>
+  );
+}
+
+export function EditCustomerProfile({ profile, onClose, onSave, onSaved }: {
+  profile: CustomerProfile;
+  onClose: () => void;
+  onSave: (details: CustomerProfileInput) => Promise<{ customer: LoyaltyRecord; profile: CustomerProfile }>;
+  onSaved: (result: { customer: LoyaltyRecord; profile: CustomerProfile }) => void;
+}) {
+  const dialog = useModal();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <dialog ref={dialog} className="customer-picker customer-picker-directory" aria-labelledby="edit-customer-title"
+      onCancel={(event) => { event.preventDefault(); if (!busy) onClose(); }}>
+      <div className="dialog-head">
+        <h2 id="edit-customer-title">Editează fișa clientului</h2>
+        <button className="icon-button" type="button" aria-label="Închide" disabled={busy} onClick={onClose}><X size={20} /></button>
+      </div>
+      <div className="dialog-body">
+        {error && <p className="notice" role="alert">{error}</p>}
+        <CustomerProfileForm initial={profile} busy={busy} onSave={async (details) => {
+          setBusy(true);
+          setError("");
+          try {
+            onSaved(await onSave(details));
+          } catch (e) {
+            const field = e instanceof ApiFailure && Object.values(e.fields || {})[0];
+            setError(field || (e instanceof Error ? e.message : "Fișa nu a putut fi salvată."));
+          } finally {
+            setBusy(false);
+          }
+        }} />
+      </div>
+    </dialog>
+  );
+}

@@ -1,7 +1,7 @@
 import { formatPlate, plateKey, validPlate, plateError } from "./license-plate";
 import express from "express";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { Timestamp, getFirestore } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, getFirestore } from "firebase-admin/firestore";
 import { z } from "zod";
 import type { GuestProfile, SavedCar } from "./contracts";
 import { ApiError, assertGuest, hashGuestToken, staffSession } from "./access";
@@ -325,24 +325,27 @@ export function createApp() {
                 type: String(details.carType || "Standard"),
               }
             : null;
+        const savedProfile = claim?.get("profile");
+        const savedCars = savedProfile?.cars || (car ? [car] : []);
+        const preferredCarId = savedProfile?.preferredCarId || car?.id || null;
         const created = {
           email: normalized,
           verifiedEmail: normalized,
           phone: input.phone,
           uid,
           kind: "guest",
-          name: latest?.get("name") || claim?.get("name") || "",
-          firstName: details?.firstName || "",
-          lastName: details?.lastName || "",
-          licensePlate: plate,
-          cars: car ? [car] : [],
-          preferredCarId: car?.id || null,
+          name: claim?.get("name") || latest?.get("name") || "",
+          firstName: savedProfile?.firstName || details?.firstName || "",
+          lastName: savedProfile?.lastName || details?.lastName || "",
+          licensePlate: savedCars.find((item: SavedCar) => item.id === preferredCarId)?.plate || plate,
+          cars: savedCars,
+          preferredCarId,
           lastUsedCarId: car?.id || null,
           lastPersons: details?.numberOfPersons || 1,
           savedBilling:
-            details?.address && details?.country && details?.billingType
+            savedProfile?.savedBilling || (details?.address && details?.country && details?.billingType
               ? billingOnly(details)
-              : null,
+              : null),
           revision: 1,
           sessionHash: hash,
           createdAt: Timestamp.now(),
@@ -352,9 +355,10 @@ export function createApp() {
         tx.create(identity, { uid });
         tx.set(db.doc(`guestSessions/${hash}`), { uid });
         if (claim) {
-          tx.update(claim.ref, { ownerUid: uid });
+          const { profile: _profile, searchPrefixes: _prefixes, ...loyalty } = claim.data();
+          tx.update(claim.ref, { ownerUid: uid, profile: FieldValue.delete() });
           tx.set(db.doc(`users/${uid}/meta/loyalty`), {
-            ...claim.data(),
+            ...loyalty,
             id: claim.id,
             ownerUid: uid,
           });

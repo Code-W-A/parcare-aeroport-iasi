@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { invalidateAdmin } from "../../lib/admin-cache";
 import { ApiFailure, staffRequest } from "../../lib/foundation";
-import type { LoyaltyRecord, Page } from "../../lib/foundation-contracts";
+import type { CustomerProfileInput, LoyaltyRecord, Page } from "../../lib/foundation-contracts";
 import { useModal } from "./booking-dialog";
 
-type CustomerInput = Pick<LoyaltyRecord, "name" | "phone" | "email">;
+import { CustomerProfileForm } from "./customer-profile-form";
 
 export function CustomerPicker({
   mode,
@@ -18,34 +18,31 @@ export function CustomerPicker({
   mode: "search" | "new";
   onClose: () => void;
   onSelect: (customer: LoyaltyRecord) => void;
-  onRegister: (input: CustomerInput) => Promise<{ customer: LoyaltyRecord; created: boolean }>;
+  onRegister: (input: CustomerProfileInput) => Promise<{ customer: LoyaltyRecord; created: boolean }>;
 }) {
   const dialog = useModal();
   const [adding, setAdding] = useState(mode === "new");
   const [query, setQuery] = useState("");
-  const [input, setInput] = useState<CustomerInput>({ name: "", phone: "", email: "" });
   const [registered, setRegistered] = useState<LoyaltyRecord | null>(null);
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
-  async function register(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function register(input: CustomerProfileInput) {
     if (saving) return;
     setSaving(true);
     setError("");
     const email = input.email.trim().toLowerCase();
     try {
-      const { customer, created } = await onRegister({
-        name: input.name.trim(), phone: input.phone.trim(), email,
-      });
+      const { customer, created } = await onRegister(input);
       if (created) invalidateAdmin(["/admin/customers"]);
       setRegistered(customer);
       setFeedback(created ? "Clientul a fost salvat." : "Există deja o fișă pentru acest client.");
       setQuery(customer.email || email);
       setAdding(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Clientul nu a putut fi salvat.");
+      const field = e instanceof ApiFailure && Object.values(e.fields || {})[0];
+      setError(field || (e instanceof Error ? e.message : "Clientul nu a putut fi salvat."));
       if (e instanceof ApiFailure && e.status === 409) {
         setRegistered(null);
         setFeedback("");
@@ -57,10 +54,14 @@ export function CustomerPicker({
     }
   }
 
+  const normalizedQuery = query.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]/g, "");
+  const search = normalizedQuery.length >= 2 ? normalizedQuery.slice(0, 24) : "";
+
   return (
     <dialog
       ref={dialog}
-      className="customer-picker"
+      className="customer-picker customer-picker-directory"
       aria-labelledby="customer-picker-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -76,30 +77,10 @@ export function CustomerPicker({
       <div className="dialog-body">
         {error && <p className="notice" role="alert">{error}</p>}
         {adding ? (
-          <form className="customer-picker-form" onSubmit={(event) => void register(event)}>
-            <label>
-              Nume complet
-              <input autoFocus required minLength={3} maxLength={100} value={input.name} disabled={saving}
-                onChange={(event) => setInput({ ...input, name: event.target.value })} />
-            </label>
-            <label>
-              Telefon
-              <input type="tel" required minLength={9} maxLength={32} value={input.phone} disabled={saving}
-                onChange={(event) => setInput({ ...input, phone: event.target.value })} />
-            </label>
-            <label>
-              Email
-              <input type="email" required maxLength={254} value={input.email} disabled={saving}
-                onChange={(event) => setInput({ ...input, email: event.target.value })} />
-            </label>
-            <div className="actions">
-              <button className="button primary" disabled={saving}>{saving ? "Se salvează…" : "Salvează clientul"}</button>
-              <button className="button secondary" type="button" disabled={saving} onClick={() => {
-                setError("");
-                setAdding(false);
-              }}>Înapoi la căutare</button>
-            </div>
-          </form>
+          <CustomerProfileForm busy={saving} onSave={register} onBack={() => {
+            setError("");
+            setAdding(false);
+          }} />
         ) : (
           <div className="customer-picker-form">
             <label>
@@ -114,10 +95,8 @@ export function CustomerPicker({
             {feedback && <p role="status">{feedback}</p>}
             {registered ? (
               <CustomerResult customer={registered} onSelect={onSelect} />
-            ) : query.trim().length >= 2 ? (
-              <CustomerResults key={query.trim()} query={query.trim()} onSelect={onSelect} />
             ) : (
-              <p className="cache-note">Introdu cel puțin două caractere.</p>
+              <CustomerResults key={search} query={search} onSelect={onSelect} />
             )}
             <div className="actions">
               <button className="button secondary" type="button" onClick={() => {
@@ -164,25 +143,30 @@ function CustomerResults({ query, onSelect }: {
     let active = true;
     const timer = setTimeout(async () => {
       try {
-        const params = new URLSearchParams({ search: query, limit: "10" });
+        const params = new URLSearchParams({ limit: "20" });
+        if (query) params.set("search", query);
         if (cursor) params.set("cursor", cursor);
         const response = await staffRequest<Page<LoyaltyRecord>>(`/admin/customer-lookup?${params}`);
         if (!active) return;
         setPage(response);
-        setRows((old) => cursor ? [...old, ...response.items] : response.items);
+        setRows((old) => {
+          if (!cursor) return response.items;
+          const seen = new Set(old.map((customer) => customer.id));
+          return [...old, ...response.items.filter((customer) => !seen.has(customer.id))];
+        });
       } catch (e) {
         if (active) setError(e instanceof Error ? e.message : "Căutarea nu a reușit.");
       } finally {
         if (active) setLoading(false);
       }
-    }, cursor ? 0 : 250);
+    }, query && !cursor && !retry ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };
   }, [cursor, query, retry]);
 
   return (
-    <div className="customer-picker-form" aria-busy={loading}>
+    <div className="customer-picker-form customer-picker-results" aria-busy={loading}>
       {rows.map((customer) => <CustomerResult key={customer.id} customer={customer} onSelect={onSelect} />)}
-      {loading && <p role="status">Se caută clienți…</p>}
+      {loading && <p role="status">{query ? "Se caută clienți…" : "Se încarcă lista de clienți…"}</p>}
       {error && (
         <div className="actions">
           <p role="alert">{error}</p>

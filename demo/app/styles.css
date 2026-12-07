@@ -246,7 +246,11 @@ input[aria-invalid="true"] { border-color: #a02636; }
 .brand-icon img { object-fit: contain; }
 
 .customer-picker { width: min(580px, calc(100vw - 28px)); }
+.customer-picker-directory { width: min(900px, calc(100vw - 28px)); max-width: none; }
+.customer-picker-directory .dialog-head { position: sticky; top: 0; z-index: 1; background: var(--surface); }
 .customer-picker-form { display: grid; gap: 12px; }
+.customer-picker-results { max-height: min(52dvh, 500px); overflow-y: auto; padding: 4px; }
+.customer-picker-results > .button { justify-self: center; }
 .customer-picker-result { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
 .customer-picker-result small { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .client-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -347,4 +351,12 @@ input[aria-invalid="true"] { border-color: #a02636; }
   .booking-choice { inset: auto; margin: auto; width: calc(100vw - 28px); height: auto; max-width: none; max-height: calc(100dvh - 28px); border-radius: 14px; }
   .booking-choice-options { grid-template-columns: 1fr; }
   .booking-choice-card { padding: 14px 16px; }
+}
+.customer-picker-form fieldset { min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+.customer-picker-form legend { font-weight: 650; padding: 0 5px; }
+.customer-car-actions { align-items: center; margin-top: 9px; }
+.customer-car-actions label { display: flex; align-items: center; }
+.customer-car-actions input { min-height: 0; width: auto; }
+@media (max-width: 560px) {
+  .customer-picker-directory .form-grid { grid-template-columns: 1fr; }
 }

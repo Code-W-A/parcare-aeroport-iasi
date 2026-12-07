@@ -1,6 +1,4 @@
 import { matchingGuest } from "../email-verification";
-import { formatPlate } from "../license-plate";
-import type { SavedCar } from "../contracts";
 import express from "express";
 import { zeroFreeDays } from "./free-days";
 import { getFirestore } from "firebase-admin/firestore";
@@ -15,7 +13,7 @@ import {
   localTime,
   normalize,
   periodSchema,
-  phoneSchema,
+  customerProfileSchema,
   revisionSchema,
   bookingDto,
 } from "./domain";
@@ -26,6 +24,8 @@ import {
   adjustLoyalty,
   createBooking,
   registerCustomer,
+  resolveCustomerProfile,
+  updateCustomerProfile,
   getConfig,
   mutateBooking,
   quoteFor,
@@ -407,7 +407,7 @@ export function commerceRouter() {
           "asc",
           false,
           (docId, data) => {
-            const { searchPrefixes, ...rest } = data;
+            const { searchPrefixes, profile, ...rest } = data;
             return { ...rest, id: docId };
           },
           20,
@@ -443,7 +443,7 @@ export function commerceRouter() {
           "asc",
           false,
           (id, data) => {
-            const { searchPrefixes, ...rest } = data;
+            const { searchPrefixes, profile, ...rest } = data;
             return {
               ...rest,
               id,
@@ -460,11 +460,7 @@ export function commerceRouter() {
     "/admin/customers",
     route(async (req, res) => {
       const staff = await staffSession(req);
-      const input = z.object({
-        name: staffInputSchema.shape.name,
-        phone: phoneSchema,
-        email: z.string().trim().toLowerCase().email().max(254),
-      }).strict().parse(req.body);
+      const input = customerProfileSchema.parse(req.body);
       res.json(await registerCustomer(staff.uid, input, key(req)));
     }),
   );
@@ -472,21 +468,30 @@ export function commerceRouter() {
     "/admin/customers/:id",
     route(async (req, res) => {
       await staffSession(req);
-      const snap = await db()
-        .doc(`customers/${id(req.params.id)}`)
-        .get();
-      if (!snap.exists)
-        throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
-      const { searchPrefixes, ...data } = snap.data()!;
-      res.json({
-        loyalty: {
-          ...data,
-          id: snap.id,
-          ...((await getConfig()).loyaltyVersion === 2
-            ? { freeDays: data.freeDays || zeroFreeDays() }
-            : {}),
-        },
+      const ref = db().doc(`customers/${id(req.params.id)}`);
+      const result = await db().runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
+        const { searchPrefixes, profile: _profile, ...data } = snap.data()!;
+        return { loyalty: { ...data, id: snap.id }, profile: await resolveCustomerProfile(tx, snap) };
       });
+      const v2 = (await getConfig()).loyaltyVersion === 2;
+      res.json({ ...result, loyalty: { ...result.loyalty,
+        ...(v2 ? { freeDays: (result.loyalty as { freeDays?: unknown }).freeDays || zeroFreeDays() } : {}),
+      } });
+    }),
+  );
+  router.patch(
+    "/admin/customers/:id",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      const input = z.object({
+        details: customerProfileSchema,
+        customerRevision: z.number().int().nonnegative(),
+        profileRevision: z.number().int().nonnegative().nullable(),
+      }).strict().parse(req.body);
+      const { details, ...expected } = input;
+      res.json(await updateCustomerProfile(staff.uid, id(req.params.id), details, expected, key(req)));
     }),
   );
   router.get(
@@ -497,17 +502,12 @@ export function commerceRouter() {
       const customer = await db().doc(`customers/${customerId}`).get();
       if (!customer.exists)
         throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
-      const ownerUid = customer.get("ownerUid") as string | null;
-      if (!ownerUid) {
-        res.json({ vehicles: [], source: "none" as const });
-        return;
-      }
-      const profile = await db().doc(`users/${ownerUid}`).get();
-      const vehicles = (profile.get("cars") || []).map((car: SavedCar) => ({
-        ...car,
-        plate: formatPlate(car.plate || ""),
-      }));
-      res.json({ vehicles, source: "app" as const });
+      const profile = await db().runTransaction(async (tx) => {
+        const current = await tx.get(customer.ref);
+        if (!current.exists) throw new ApiError(404, "NOT_FOUND", "Clientul nu există.");
+        return resolveCustomerProfile(tx, current);
+      });
+      res.json({ vehicles: profile.cars, source: customer.get("ownerUid") ? "app" : "none" });
     }),
   );
   router.get(

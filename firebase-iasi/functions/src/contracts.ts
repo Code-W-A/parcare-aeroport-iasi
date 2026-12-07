@@ -19,6 +19,24 @@ export type GuestProfile = {
   revision: number;
   updatedAt: string;
 };
+export type CustomerProfileInput = {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  savedBilling: BillingDetails;
+  cars: SavedCar[];
+  preferredCarId: string;
+};
+
+export type CustomerProfile = Omit<CustomerProfileInput, "savedBilling" | "preferredCarId"> & {
+  savedBilling: BillingDetails | null;
+  preferredCarId: string | null;
+  customerRevision: number;
+  profileRevision: number | null;
+  complete: boolean;
+};
+
 export type StaffSession = {
   uid: string;
   role: "admin" | "operator";
