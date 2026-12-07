@@ -523,6 +523,7 @@ export function ConnectedAdmin({
           {section === "occupancy" && (
             <ParkingOccupancy
               revision={occupancyRevision}
+              onDelete={session.role === "admin" ? () => afterDeletion("Rezervarea a fost ștearsă definitiv.") : undefined}
               onRefresh={refreshOccupancy}
               onOpen={open}
               onAccessLost={handleOccupancyAccessLoss}
@@ -592,7 +593,7 @@ export function ConnectedAdmin({
                       )}
                       <ul className="time-list">
                         {filtered.map((b) => (
-                          <li className="movement-row" key={b.id}>
+                          <li className={`movement-row ${session.role === "admin" ? "with-delete" : ""}`} key={b.id}>
                             <button
                               className="time-row"
                               onClick={() => setSelection(b)}
@@ -634,6 +635,9 @@ export function ConnectedAdmin({
                                 ? "Confirmă sosirea"
                                 : "Confirmă plecarea"}
                             </button>
+                            {session.role === "admin" && <DeleteRecord resource="bookings" id={b.id}
+                              label={`${b.code} · ${b.licensePlate}`} disabled={busy}
+                              onDeleted={() => afterDeletion("Rezervarea a fost ștearsă definitiv.")} iconOnly />}
                           </li>
                         ))}
                       </ul>
@@ -743,6 +747,7 @@ export function ConnectedAdmin({
                 rows={pages}
                 loading={bookings.loading}
                 onOpen={setSelection}
+                onDelete={session.role === "admin" ? () => afterDeletion("Rezervarea a fost ștearsă definitiv.") : undefined}
               />
               {bookings.data?.nextCursor && (
                 <button
@@ -837,6 +842,7 @@ export function ConnectedAdmin({
                       <th>Programat</th>
                       <th>Efectiv</th>
                       <th>Client / auto</th>
+                      {session.role === "admin" && <th className="booking-action">Acțiuni</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -855,6 +861,9 @@ export function ConnectedAdmin({
                             {m.name} · {m.licensePlate}
                           </button>
                         </td>
+                        {session.role === "admin" && <td className="booking-action"><DeleteRecord resource="bookings"
+                          id={m.bookingId} label={`${m.name} · ${m.licensePlate}`} disabled={busy}
+                          onDeleted={() => afterDeletion("Rezervarea a fost ștearsă definitiv.")} iconOnly /></td>}
                       </tr>
                     ))}
                   </tbody>
@@ -897,7 +906,7 @@ export function ConnectedAdmin({
                 </button>
               </div>
               {clientPages.map((c) => (
-                <div className="customer-row" key={c.id}>
+                <div className={`customer-row ${session.role === "admin" ? "with-delete" : ""}`} key={c.id}>
                   <button className="text-button" onClick={() => setClientRecord(c)}>
                     <strong>{c.name || "Client fără nume"}</strong>
                     <small>
@@ -913,6 +922,8 @@ export function ConnectedAdmin({
                   >
                     Adaugă rezervare
                   </button>
+                  {session.role === "admin" && <DeleteRecord resource="customers" id={c.id} label={c.name}
+                    disabled={busy} onDeleted={() => afterDeletion("Clientul a fost șters definitiv.")} iconOnly />}
                 </div>
               ))}
               {!clientPages.length && (
@@ -957,17 +968,16 @@ export function ConnectedAdmin({
                 </p>
               )}
               {customerPages.map((c) => (
-                <button
+                <div
                   className="customer-row"
                   key={c.id}
-                  onClick={() => setCustomer(c)}
                 >
-                  <span>
+                  <button className="text-button" onClick={() => setCustomer(c)}>
                     <strong>{c.name}</strong>
                     <small>
                       {c.phone} · {c.reservationCount} rezervări
                     </small>
-                  </span>
+                  </button>
                   <span>
                     {c.freeDays?.points ?? c.points} puncte
                     <small>
@@ -980,7 +990,9 @@ export function ConnectedAdmin({
                             : "Fără beneficiu disponibil"}
                     </small>
                   </span>
-                </button>
+                  {session.role === "admin" && <DeleteRecord resource="customers" id={c.id} label={c.name}
+                    disabled={busy} onDeleted={() => afterDeletion("Clientul a fost șters definitiv.")} iconOnly />}
+                </div>
               ))}
               {!customerPages.length && (
                 <p className="empty">
@@ -1094,6 +1106,7 @@ export function ConnectedAdmin({
           key={customer.id}
           customer={customer}
           onDeleted={session.role === "admin" ? () => afterDeletion("Clientul a fost șters definitiv.") : undefined}
+          onBookingDeleted={session.role === "admin" ? () => afterDeletion("Rezervarea a fost ștearsă definitiv.") : undefined}
           onClose={() => setCustomer(null)}
           onSaved={(c) => {
             setCustomer(c);
@@ -1115,6 +1128,7 @@ export function ConnectedAdmin({
           key={`client-${clientRecord.id}`}
           customer={clientRecord}
           onDeleted={session.role === "admin" ? () => afterDeletion("Clientul a fost șters definitiv.") : undefined}
+          onBookingDeleted={session.role === "admin" ? () => afterDeletion("Rezervarea a fost ștearsă definitiv.") : undefined}
           onClose={() => setClientRecord(null)}
           onSaved={(c) => {
             setClientRecord(c);
@@ -1143,10 +1157,12 @@ function BookingTable({
   rows,
   loading,
   onOpen,
+  onDelete,
 }: {
   rows: BookingRecord[];
   loading: boolean;
   onOpen: (b: BookingRecord) => void;
+  onDelete?: () => void;
 }) {
   return (
     <>
@@ -1160,6 +1176,7 @@ function BookingTable({
               <th>Stare</th>
               <th>Plată</th>
               <th>Total</th>
+              {onDelete && <th className="booking-action">Acțiuni</th>}
             </tr>
           </thead>
           <tbody>
@@ -1190,6 +1207,8 @@ function BookingTable({
                 </td>
                 <td>{paymentLabels[b.paymentStatus]}</td>
                 <td>{currency.format(b.pricing.totalBani / 100)}</td>
+                {onDelete && <td className="booking-action"><DeleteRecord resource="bookings" id={b.id}
+                  label={`${b.code} · ${b.licensePlate}`} disabled={false} onDeleted={onDelete} iconOnly /></td>}
               </tr>
             ))}
           </tbody>
@@ -2315,6 +2334,7 @@ function CustomerEditor({
   onOpen,
   onBook,
   onDeleted,
+  onBookingDeleted,
 }: {
   customer: LoyaltyRecord;
   onClose: () => void;
@@ -2322,6 +2342,7 @@ function CustomerEditor({
   onOpen: (id: string) => void;
   onBook: (customer: LoyaltyRecord) => void;
   onDeleted?: () => void;
+  onBookingDeleted?: () => void;
 }) {
   const confirmAction = useConfirmation();
   const dialog = useModal(),
@@ -2521,11 +2542,13 @@ function CustomerEditor({
           <h3>Istoric rezervări</h3>
           <div className="activity-list">
           {historyRows.map((b) => (
-            <p key={b.id}>
+            <div className="history-booking-row" key={b.id}>
               <button className="text-button" onClick={() => onOpen(b.id)}>
                 {b.code} · {b.licensePlate} · {label(b)}
               </button>
-            </p>
+              {onBookingDeleted && <DeleteRecord resource="bookings" id={b.id} label={`${b.code} · ${b.licensePlate}`}
+                disabled={busy} onDeleted={onBookingDeleted} iconOnly />}
+            </div>
           ))}
           {!historyRows.length && (
             <p className="empty">Nicio rezervare în istoric.</p>

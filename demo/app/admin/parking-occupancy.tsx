@@ -6,6 +6,7 @@ import { ApiFailure, staffRequest } from "../../lib/foundation";
 import type { BookingRecord } from "../../lib/foundation-contracts";
 import { plateKey } from "../../lib/license-plate";
 import { localTime } from "./data";
+import { DeleteRecord } from "./delete-record";
 
 type OccupiedBooking = Pick<
   BookingRecord,
@@ -54,12 +55,14 @@ export function ParkingOccupancy({
   onOpen,
   onAccessLost,
   paymentLabels,
+  onDelete,
 }: {
   revision: number;
   onRefresh: () => void;
   onOpen: (id: string) => void;
   onAccessLost: () => void;
   paymentLabels: Record<BookingRecord["paymentStatus"], string>;
+  onDelete?: () => void;
 }) {
   const [data, setData] = useState<Occupancy | null>(null);
   const [error, setError] = useState("");
@@ -202,6 +205,7 @@ export function ParkingOccupancy({
                       {mode === "forecast" && <th scope="col">Stare rezervare</th>}
                       <th scope="col">{mode === "forecast" ? "Sosire programată" : "Sosire efectivă"}</th>
                       <th scope="col">Plecare programată</th>
+                      {onDelete && <th scope="col" className="booking-action">Acțiuni</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -221,6 +225,8 @@ export function ParkingOccupancy({
                         {mode === "forecast" && <td>{row.bookingStatus ? bookingLabels[row.bookingStatus] : "—"}</td>}
                         <td>{formatDate(mode === "forecast" ? row.arrivalAt ?? null : row.arrivedAt)}</td>
                         <td>{formatDate(row.departureAt)}</td>
+                        {onDelete && <td className="booking-action"><DeleteRecord resource="bookings" id={row.id}
+                          label={`${row.code} · ${row.licensePlate}`} disabled={false} onDeleted={onDelete} iconOnly /></td>}
                       </tr>
                     ))}
                   </tbody>

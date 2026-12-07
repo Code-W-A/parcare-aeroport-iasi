@@ -94,6 +94,13 @@ td { font-size: .89rem; }
 .booking-action { position: sticky; right: 0; width: 1%; box-shadow: -1px 0 var(--line); text-align: right; }
 td.booking-action { background: var(--surface); }
 .booking-action .button { min-height: 34px; padding: 5px 9px; }
+.delete-icon { min-width: 36px; min-height: 36px; padding: 7px; }
+.history-booking-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.movement-row.with-delete { grid-template-columns: minmax(0, 1fr) auto auto; }
+.customer-row.with-delete { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; }
+@media (max-width: 600px) {
+  .movement-row.with-delete, .customer-row.with-delete { grid-template-columns: minmax(0, 1fr) auto; }
+}
 .text-button { color: var(--navy); background: transparent; border: 0; padding: 0; font-weight: 700; text-align: left; }
 .text-button:hover { text-decoration: underline; }
 .empty { padding: 16px; color: var(--muted); }

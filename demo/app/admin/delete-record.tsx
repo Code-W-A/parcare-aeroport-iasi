@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { staffRequest } from "../../lib/foundation";
 import { useModal } from "./booking-dialog";
+import { Trash2 } from "lucide-react";
 
 type BookingSummary = { code: string; licensePlate: string; paymentNeedsReview: boolean };
 type Preview = {
@@ -14,18 +15,20 @@ type Preview = {
   blockedBookings?: BookingSummary[];
 };
 
-export function DeleteRecord({ resource, id, label, disabled, onDeleted }: {
+export function DeleteRecord({ resource, id, label, disabled, onDeleted, iconOnly = false }: {
   resource: "bookings" | "customers";
   id: string;
   label: string;
   disabled: boolean;
   onDeleted: () => void;
+  iconOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" className="button danger" disabled={disabled} onClick={() => setOpen(true)}>
-        Șterge definitiv
+      <button type="button" className={iconOnly ? "button danger delete-icon" : "button danger"} disabled={disabled} onClick={() => setOpen(true)}
+        aria-label={iconOnly ? `Șterge definitiv ${label}` : undefined} title={iconOnly ? `Șterge definitiv ${label}` : undefined}>
+        {iconOnly ? <Trash2 size={17} aria-hidden="true" /> : "Șterge definitiv"}
       </button>
       {open && (
         <DeleteDialog path={`/admin/${resource}/${id}`} label={label}
