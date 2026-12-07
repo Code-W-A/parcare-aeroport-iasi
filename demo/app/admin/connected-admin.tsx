@@ -2,13 +2,12 @@
 import { formatPlate, plateKey, validPlate, plateError } from "../../lib/license-plate";
 import {
   CustomerDetailsForm,
-  CustomerDetailsReadOnly,
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
 import { prefillBookingFromCustomer } from "./client-prefill";
 import { CustomerPicker } from "./customer-picker";
 import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
-import { Bell, CarFront, LogOut, Menu, Plus, RefreshCw, X } from "lucide-react";
+import { Activity, Bell, Building2, CalendarDays, CarFront, Check, CreditCard, LogOut, Menu, Pencil, Plus, RefreshCw, Trash2, UserRound, UserRoundPlus, UserRoundSearch, X } from "lucide-react";
 import {
   clearAdminCache,
   invalidateAdmin,
@@ -1349,7 +1348,7 @@ function BookingEditor({
     <>
     <dialog
       ref={dialog}
-      className="booking-dialog"
+      className={`booking-dialog ${current && !editing ? "booking-view" : ""} ${!current && !selectedCustomer ? "booking-choice" : ""}`}
       aria-labelledby="booking-title"
       onCancel={(event) => {
         event.preventDefault();
@@ -1357,16 +1356,27 @@ function BookingEditor({
       }}
     >
       <div className="dialog-head">
-        <div>
-          <h2 id="booking-title">
-            {current ? current.name : "Rezervare nouă"}
-          </h2>
-          {current && (
-            <p>
-              {current.code} · {label(current)}
-            </p>
-          )}
-        </div>
+        {current && !editing ? (
+          <div className="booking-view-heading">
+            <span className="booking-view-icon"><CalendarDays size={24} /></span>
+            <div><h2 id="booking-title">Detalii rezervare</h2><p>{current.code}</p></div>
+            <span className="pill" data-state={label(current)}>{label(current)}</span>
+            <strong className="booking-view-name">{current.name}</strong>
+          </div>
+        ) : !current && !selectedCustomer ? (
+          <div className="booking-choice-heading">
+            <span className="booking-choice-icon"><CalendarDays size={26} /></span>
+            <div>
+              <h2 id="booking-title">Rezervare nouă</h2>
+              <p>Alege cum vrei să creezi rezervarea.</p>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <h2 id="booking-title">{current ? current.name : "Rezervare nouă"}</h2>
+            {current && <p>{current.code} · {label(current)}</p>}
+          </div>
+        )}
         <button
           className="icon-button"
           aria-label="Închide"
@@ -1410,22 +1420,27 @@ function BookingEditor({
             )}
           </div>
         )}
-        {!current && (
-          <div className="client-chip">
-            {selectedCustomer && (
-              <span>
-                <strong>{selectedCustomer.name}</strong> · {selectedCustomer.phone}
-                {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ""}
-              </span>
-            )}
-            <button type="button" className="button secondary" disabled={busy} onClick={() => setPicker("search")}>
-              {selectedCustomer ? "Schimbă clientul" : "Selectează client existent"}
+        {!current && !selectedCustomer && (
+          <div className="booking-choice-options">
+            <button type="button" className="booking-choice-card existing" onClick={() => setPicker("search")}>
+              <span className="booking-choice-icon"><UserRoundSearch size={27} /></span>
+              <span><strong>Selectează client existent</strong><small>Caută și continuă cu un client deja salvat.</small></span>
             </button>
-            {!selectedCustomer && (
-              <button type="button" className="button secondary" onClick={() => setPicker("new")}>
-                Adaugă client nou
-              </button>
-            )}
+            <button type="button" className="booking-choice-card" onClick={() => setPicker("new")}>
+              <span className="booking-choice-icon"><UserRoundPlus size={27} /></span>
+              <span><strong>Adaugă client nou</strong><small>Creează rapid un client și rezervarea.</small></span>
+            </button>
+          </div>
+        )}
+        {!current && selectedCustomer && (
+          <div className="client-chip">
+            <span>
+              <strong>{selectedCustomer.name}</strong> · {selectedCustomer.phone}
+              {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ""}
+            </span>
+            <button type="button" className="button secondary" disabled={busy} onClick={() => setPicker("search")}>
+              Schimbă clientul
+            </button>
           </div>
         )}
         {loadingCustomer && <p role="status">Se încarcă datele clientului…</p>}
@@ -1605,64 +1620,45 @@ function BookingEditor({
         ) : (
           current && (
             <>
-              <CustomerDetailsReadOnly value={current.customerDetails} />
-              <dl className="form-grid details">
-                <div>
-                  <dt>Client</dt>
-                  <dd>
-                    {current.name} · {current.phone}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Auto / zbor</dt>
-                  <dd>
-                    {current.licensePlate} · {current.flight || "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Sosire programată</dt>
-                  <dd>{when(current.arrival)}</dd>
-                </div>
-                <div>
-                  <dt>Plecare programată</dt>
-                  <dd>{when(current.departure)}</dd>
-                </div>
-                <div>
-                  <dt>Sosire efectivă</dt>
-                  <dd>
-                    {current.arrivedAt
-                      ? when(localTime(new Date(current.arrivedAt)))
-                      : "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Plecare efectivă</dt>
-                  <dd>
-                    {current.departedAt
-                      ? when(localTime(new Date(current.departedAt)))
-                      : "—"}
-                  </dd>
-                </div>
-              </dl>
-              <p>
-                <strong>
-                  {currency.format(current.pricing.totalBani / 100)}
-                </strong>{" "}
-                ·{" "}
-                {current.loyaltyV2 &&
-                current.pricing.totalBani === 0 &&
-                ["reserved", "consumed"].includes(current.loyaltyV2.freeDay)
-                  ? "Acoperită prin fidelitate"
-                  : paymentLabels[current.paymentStatus]}
-              </p>
-              <p>
-                Metodă aleasă:{" "}
-                {current.paymentMethod === "online"
-                  ? "Online"
-                  : current.paymentMethod === "at_parking"
-                    ? "La parcare"
-                    : "Nespecificată"}
-              </p>
+              <div className="booking-summary">
+                <SummaryCard icon={<CalendarDays />} title="Sosire programată" value={bookingDate(current.arrival)} />
+                <SummaryCard icon={<CalendarDays />} title="Plecare programată" value={bookingDate(current.departure)} />
+                <SummaryCard icon={<CarFront />} title="Autovehicul" value={current.licensePlate || "—"} detail={[current.customerDetails?.carModel, current.customerDetails?.carType].filter(Boolean).join(" · ")} />
+                <SummaryCard icon={<CreditCard />} title="Plată" value={currency.format(current.pricing.totalBani / 100)} detail={current.paymentMethod === "online" ? "Plată online" : current.paymentMethod === "at_parking" ? "Plată la parcare" : "Metodă nespecificată"} payment={current.loyaltyV2 && current.pricing.totalBani === 0 && ["reserved", "consumed"].includes(current.loyaltyV2.freeDay) ? "Acoperită prin fidelitate" : paymentLabels[current.paymentStatus]} />
+              </div>
+              <div className="booking-detail-grid">
+                <BookingPanel title="Date client" icon={<UserRound />} rows={[
+                  ["Nume", current.name], ["Telefon", current.phone], ["Email", current.customerDetails?.email],
+                  ["Adresă", current.customerDetails?.address], ["Județ", current.customerDetails?.county], ["Țară", current.customerDetails?.country],
+                ]} />
+                <BookingPanel title="Detalii rezervare" icon={<CalendarDays />} rows={[
+                  ["Persoane transfer", current.customerDetails?.numberOfPersons], ["Localitate / sector", current.customerDetails?.city],
+                  ["Sosire programată", bookingDate(current.arrival)], ["Plecare programată", bookingDate(current.departure)],
+                  ["Zbor", current.flight], ["Observații", current.customerDetails?.orderNotes],
+                  ...(current.arrivedAt ? [["Sosire efectivă", bookingDate(localTime(new Date(current.arrivedAt)))]] : []),
+                  ...(current.departedAt ? [["Plecare efectivă", bookingDate(localTime(new Date(current.departedAt)))]] : []),
+                ]} />
+                <BookingPanel title="Facturare" icon={<Building2 />} rows={[
+                  ["Facturare", current.customerDetails ? (current.customerDetails.billingType === "company" ? "Firmă" : "Persoană fizică") : undefined],
+                  ...(current.customerDetails?.billingType === "company" ? [
+                    ["Denumire firmă", current.customerDetails.company], ["CUI / CIF", current.customerDetails.companyVAT],
+                    ["Registrul Comerțului", current.customerDetails.companyReg], ["Adresă firmă", current.customerDetails.companyAddress],
+                  ] : []),
+                  ...(current.customerDetails?.postalCode ? [["Cod poștal", current.customerDetails.postalCode]] : []),
+                ]} />
+                <section className="booking-info-panel">
+                  <h3><Activity size={20} /> Activitate</h3>
+                  <ol className="booking-timeline">
+                    {auditRows.map((a) => (
+                      <li key={a.id}><strong>{a.action === "guest-edit" ? "Modificare de către client" : a.action}</strong>
+                        <small>{new Date(a.createdAt).toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" })}</small>
+                        {a.reason && <small>{a.reason}</small>}
+                      </li>
+                    ))}
+                  </ol>
+                  {audit.data?.nextCursor && <button className="button secondary" onClick={() => setAuditCursor(audit.data!.nextCursor!)}>Mai multă activitate</button>}
+                </section>
+              </div>
               {current.cancellationRequest && (
                 <div className="notice">
                   Anulare: {current.cancellationRequest.status} ·{" "}
@@ -1709,13 +1705,13 @@ function BookingEditor({
                       onChange={(e) => setReason(e.target.value)}
                     />
                   </label>
-                  <div className="actions">
+                  <div className="actions booking-view-actions">
                     <button
                       className="button secondary"
                       disabled={busy}
                       onClick={() => setEditing(true)}
                     >
-                      Editează
+                      <Pencil size={17} /> Editează
                     </button>
                     {current.bookingStatus === "requested" && (
                       <button
@@ -1733,7 +1729,7 @@ function BookingEditor({
                           disabled={busy}
                           onClick={() => void save("arrive")}
                         >
-                          Confirmă sosirea
+                          <Check size={18} /> Confirmă sosirea
                         </button>
                       )}
                     {current.movementStatus === "parked" && (
@@ -1755,7 +1751,7 @@ function BookingEditor({
                           disabled={busy}
                           onClick={() => void save("payment-at-site")}
                         >
-                          Marchează achitat la locație
+                          <CreditCard size={17} /> Înregistrează plata
                         </button>
                       )}
                     {current.movementStatus !== "parked" && (
@@ -1764,7 +1760,7 @@ function BookingEditor({
                         disabled={busy || !reason.trim()}
                         onClick={() => void save("cancel")}
                       >
-                        Anulează rezervarea
+                        <Trash2 size={17} /> Anulează rezervarea
                       </button>
                     )}
                   </div>
@@ -1774,26 +1770,6 @@ function BookingEditor({
                   </p>
                 </>
               )}
-              <section>
-                <h3>Activitate</h3>
-                {auditRows.map((a) => (
-                  <p key={a.id}>
-                    {a.action === "guest-edit" ? "Modificare de către client" : a.action} ·{" "}
-                    {new Date(a.createdAt).toLocaleString("ro-RO", {
-                      timeZone: "Europe/Bucharest",
-                    })}
-                    {a.reason ? ` · ${a.reason}` : ""}
-                  </p>
-                ))}
-                {audit.data?.nextCursor && (
-                  <button
-                    className="button secondary"
-                    onClick={() => setAuditCursor(audit.data!.nextCursor!)}
-                  >
-                    Mai multă activitate
-                  </button>
-                )}
-              </section>
             </>
           )
         )}
@@ -1809,6 +1785,33 @@ function BookingEditor({
     )}
     </>
   );
+}
+function bookingDate(value: string) {
+  if (!value) return "—";
+  const [date, time] = value.split("T");
+  const parts = date.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return value;
+  const formatted = new Intl.DateTimeFormat("ro-RO", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
+    .format(new Date(Date.UTC(parts[0], parts[1] - 1, parts[2])));
+  return time ? `${formatted}, ${time.slice(0, 5)}` : formatted;
+}
+
+function SummaryCard({ icon, title, value, detail, payment }: {
+  icon: React.ReactNode; title: string; value: string; detail?: string; payment?: string;
+}) {
+  return <div className="booking-summary-card"><span className="booking-view-icon">{icon}</span><div>
+    <small>{title}</small><strong>{value}</strong>
+    {payment && <span className={`booking-payment ${payment === "Neachitat" ? "unpaid" : ""}`}>{payment}</span>}
+    {detail && <small>{detail}</small>}
+  </div></div>;
+}
+
+function BookingPanel({ title, icon, rows }: {
+  title: string; icon: React.ReactNode; rows: (string | number | undefined | null)[][];
+}) {
+  return <section className="booking-info-panel"><h3>{icon} {title}</h3><dl>
+    {rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value || "—"}</dd></div>)}
+  </dl></section>;
 }
 function wholeNumber(value: number | undefined, min: number, max: number) {
   return (
