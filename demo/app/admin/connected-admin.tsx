@@ -2240,7 +2240,7 @@ function Settings({ onSaved }: { onSaved: () => void }) {
             />
             {fieldErrors.reservationsPerFreeDay ? <span className="field-error" role="alert">{fieldErrors.reservationsPerFreeDay}</span> : null}
             <span>
-              O zi gratuită per rezervare de maximum 24 de ore. Activarea
+              Zilele gratuite se scad automat din durata rezervării. Activarea
               arhivează soldul anterior; nu recalculează istoricul.
             </span>
           </label>

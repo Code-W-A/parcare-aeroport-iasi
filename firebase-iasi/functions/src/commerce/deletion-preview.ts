@@ -3,7 +3,7 @@ import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Transa
 import { ApiError } from "../access";
 import type { LoyaltyRecord } from "../contracts";
 import { hash } from "./domain";
-import { initializeFreeDays, reverseDay } from "./free-days";
+import { allocatedFreeDays, initializeFreeDays, reverseDay } from "./free-days";
 import { assertNotDeleting, customerWrite, projection } from "./service";
 
 const db = getFirestore;
@@ -82,8 +82,8 @@ function correctLoyalty(tx: Transaction, customer: DocumentSnapshot, booking: Do
   if (data.bookingStatus === "confirmed") next.reservationCount = Math.max(0, next.reservationCount - 1);
   const loyalty = data.loyaltyV2;
   if (loyalty && !loyalty.reversed && next.freeDays) {
-    if (loyalty.freeDay === "reserved") next.freeDays.reserved = Math.max(0, next.freeDays.reserved - 1);
-    if (loyalty.freeDay === "reserved" || loyalty.freeDay === "consumed") next.freeDays.available++;
+    if (loyalty.freeDay === "reserved") next.freeDays.reserved = Math.max(0, next.freeDays.reserved - allocatedFreeDays(loyalty));
+    if (loyalty.freeDay === "reserved" || loyalty.freeDay === "consumed") next.freeDays.available += allocatedFreeDays(loyalty);
     if (loyalty.awarded) next.freeDays = reverseDay(next.freeDays, loyalty.threshold);
   }
   if (!loyalty && data.loyaltyAwarded) {

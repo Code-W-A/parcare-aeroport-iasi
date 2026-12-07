@@ -39,6 +39,7 @@ import {
 import {
   initializeFreeDays,
   zeroFreeDays,
+  allocatedFreeDays,
   earnDay,
   reverseDay,
 } from "./free-days";
@@ -91,6 +92,21 @@ async function customerIdForGuest(uid: string) {
   if (owned.empty || owned.docs.some((doc) => doc.id === guestId)) return guestId;
   return owned.size === 1 ? owned.docs[0].id : guestId;
 }
+function priceWithFreeDays(input: { arrival: string; departure: string }, config: BookingConfig, methodDiscount: number, available: number) {
+  const base = pricing(input, config, methodDiscount);
+  const freeDaysApplied = methodDiscount < 100 ? Math.min(base.days, available) : 0;
+  const billableBani = (base.days - freeDaysApplied) * base.dailyRateBani;
+  const totalBani = billableBani - Math.round(billableBani * methodDiscount / 100);
+  return {
+    ...base,
+    totalBani,
+    discountBani: base.subtotalBani - totalBani,
+    discountSource: freeDaysApplied ? "loyalty" as const : methodDiscount ? "method" as const : "none" as const,
+    freeDaysApplied,
+    totalBeforeLoyaltyBani: base.totalBani,
+  };
+}
+
 export async function quoteFor(
   uid: string,
   input: {
@@ -110,16 +126,10 @@ export async function quoteFor(
       input.paymentMethod === "online"
         ? config.onlineDiscountPercent || 0
         : config.atParkingDiscountPercent || 0;
-    const freeDayApplied = !!(
-      config.loyaltyEnabled &&
-      customer?.freeDays?.available &&
-      period(input).days === 1 &&
-      method < 100
-    );
+    const price = priceWithFreeDays(input, config, method, config.loyaltyEnabled ? customer?.freeDays?.available ?? 0 : 0);
     return {
-      ...pricing(input, config, freeDayApplied ? 100 : method),
-      freeDayApplied,
-      discountSource: freeDayApplied ? "loyalty" : method ? "method" : "none",
+      ...price,
+      freeDayApplied: price.freeDaysApplied > 0,
       arrival: input.arrival,
       departure: input.departure,
       benefitRevision: customer?.revision || 0,
@@ -508,9 +518,10 @@ function awardOnlineStay(
   if (booking.loyaltyV2 && !booking.loyaltyV2.reversed && !booking.loyaltyV2.awarded) {
     const loyalty = { ...booking.loyaltyV2 };
     if (loyalty.freeDay === "reserved") {
-      if (!customer.freeDays?.reserved)
+      const count = allocatedFreeDays(loyalty);
+      if (!customer.freeDays || customer.freeDays.reserved < count)
         throw new ApiError(409, "CONFLICT", "Ziua gratuită nu mai este rezervată.");
-      customer.freeDays = { ...customer.freeDays, reserved: customer.freeDays.reserved - 1 };
+      customer.freeDays = { ...customer.freeDays, reserved: customer.freeDays.reserved - count };
       loyalty.freeDay = "consumed";
     }
     if (loyalty.enabled) {
@@ -711,14 +722,6 @@ export async function createBooking(
       if (oldIndex.get("uid") === actor) oldIdentity = previous;
     }
     const v2 = config.loyaltyVersion === 2;
-    const freeDayApplied = !!(
-      v2 &&
-      guest &&
-      config.loyaltyEnabled &&
-      customer.freeDays?.available &&
-      period(input).days === 1 &&
-      methodDiscount < 100
-    );
     const useBenefit =
       !v2 && !!input.applyBenefit && customer.benefitPercent > methodDiscount;
     if (
@@ -726,15 +729,12 @@ export async function createBooking(
       (!config.loyaltyEnabled || customer.benefitStatus !== "available")
     )
       throw new ApiError(409, "CONFLICT", "Beneficiul nu mai este disponibil.");
-    const cost = pricing(
-        input,
-        config,
-        freeDayApplied
-          ? 100
-          : Math.max(methodDiscount, useBenefit ? customer.benefitPercent : 0),
-      ),
-      times = period(input),
-      now = Timestamp.now();
+    const loyaltyPrice = v2
+      ? priceWithFreeDays(input, config, methodDiscount, guest && config.loyaltyEnabled ? customer.freeDays?.available ?? 0 : 0)
+      : null;
+    const freeDaysApplied = loyaltyPrice?.freeDaysApplied ?? 0;
+    const cost = loyaltyPrice ?? pricing(input, config, Math.max(methodDiscount, useBenefit ? customer.benefitPercent : 0));
+    const times = period(input), now = Timestamp.now();
     await assertAvailable(tx, input, config);
     const online = guest && (input.paymentMethod || "at_parking") === "online";
     const freeOnline = online && cost.totalBani === 0;
@@ -744,7 +744,8 @@ export async function createBooking(
             loyaltyV2: {
               enabled: (guest || !!linked) && config.loyaltyEnabled,
               threshold: config.reservationsPerFreeDay || 4,
-              freeDay: freeDayApplied
+              freeDaysApplied,
+              freeDay: freeDaysApplied
                 ? ("reserved" as const)
                 : ("none" as const),
               awarded: !!linked && config.loyaltyEnabled,
@@ -783,7 +784,7 @@ export async function createBooking(
       pricing: {
         ...cost,
         discountSource:
-          useBenefit || freeDayApplied
+          useBenefit || freeDaysApplied
             ? "loyalty"
             : methodDiscount
               ? "method"
@@ -841,9 +842,9 @@ export async function createBooking(
         ? { benefitStatus: "reserved" as const, reservedBookingId: ref.id }
         : {}),
     };
-    if (freeDayApplied && nextCustomer.freeDays) {
-      nextCustomer.freeDays.available--;
-      nextCustomer.freeDays.reserved++;
+    if (freeDaysApplied && nextCustomer.freeDays) {
+      nextCustomer.freeDays.available -= freeDaysApplied;
+      nextCustomer.freeDays.reserved += freeDaysApplied;
     }
     const freeDaysBefore = nextCustomer.freeDays ? { ...nextCustomer.freeDays } : undefined;
     if (freeOnline) {
@@ -943,12 +944,12 @@ export async function createBooking(
 }
 function editPrice(old: BookingRecord, edit: BookingEdit | BookingInput, config: BookingConfig) {
   if (old.arrival === edit.arrival && old.departure === edit.departure)
-    return { pricing: old.pricing, returnsFreeDay: false };
+    return { pricing: old.pricing, freeDaysReturned: 0 };
   const loyalty = old.loyaltyV2;
-  const hasFreeDay = loyalty?.freeDay === "reserved" || loyalty?.freeDay === "consumed";
-  const returnsFreeDay = hasFreeDay && period(edit).days > 1;
-  const percent = hasFreeDay && !returnsFreeDay ? 100 : loyalty?.methodDiscount ?? old.pricing.discountPercent;
-  return { pricing: pricing(edit, config, percent), returnsFreeDay };
+  if (!loyalty) return { pricing: pricing(edit, config, old.pricing.discountPercent), freeDaysReturned: 0 };
+  const allocated = allocatedFreeDays(loyalty);
+  const price = priceWithFreeDays(edit, config, loyalty.methodDiscount, allocated);
+  return { pricing: price, freeDaysReturned: allocated - price.freeDaysApplied };
 }
 
 function validateGuestEdit(old: BookingRecord, actor: string, edit: BookingEdit) {
@@ -968,9 +969,9 @@ function validateGuestEdit(old: BookingRecord, actor: string, edit: BookingEdit)
 }
 
 function editPreview(old: BookingRecord, edit: BookingEdit, config: BookingConfig): BookingEditPreview {
-  const { pricing: price, returnsFreeDay } = editPrice(old, edit, config);
-  return { totalBani: price.totalBani, returnsFreeDay,
-    token: hash([old.id, old.revision, edit.arrival, edit.departure, edit.licensePlate, price, returnsFreeDay]) };
+  const { pricing: price, freeDaysReturned } = editPrice(old, edit, config);
+  return { totalBani: price.totalBani, returnsFreeDay: freeDaysReturned > 0, freeDaysReturned,
+    token: hash([old.id, old.revision, edit.arrival, edit.departure, edit.licensePlate, price, freeDaysReturned]) };
 }
 
 export function previewGuestEdit(actor: string, id: string, edit: BookingEdit) {
@@ -1123,14 +1124,19 @@ export async function mutateBooking(
           `${details.customerDetails.firstName} ${details.customerDetails.lastName}`.trim();
       delete next.days;
       if (changed) {
-        const { pricing: proposed, returnsFreeDay } = editPrice(bookingDto(id, old), details, config);
+        const { pricing: proposed, freeDaysReturned } = editPrice(bookingDto(id, old), details, config);
         if (old.loyaltyV2) {
           if (!reason.trim())
             throw new ApiError(400, "VALIDATION_ERROR", "Expliquează schimbarea perioadei și confirmă noul total.");
-          if (returnsFreeDay) {
-            if (old.loyaltyV2.freeDay === "reserved") nextCustomer.freeDays!.reserved--;
-            nextCustomer.freeDays!.available++;
-            next.loyaltyV2 = { ...old.loyaltyV2, freeDay: "returned" };
+          if (freeDaysReturned) {
+            const remaining = allocatedFreeDays(old.loyaltyV2) - freeDaysReturned;
+            if (old.loyaltyV2.freeDay === "reserved") nextCustomer.freeDays!.reserved -= freeDaysReturned;
+            nextCustomer.freeDays!.available += freeDaysReturned;
+            next.loyaltyV2 = {
+              ...old.loyaltyV2,
+              freeDay: remaining ? old.loyaltyV2.freeDay : "returned",
+              freeDaysApplied: remaining,
+            };
           }
         }
         if (old.paymentStatus !== "unpaid") {
@@ -1189,13 +1195,14 @@ export async function mutateBooking(
       if (old.loyaltyV2 && !old.loyaltyV2.awarded) {
         next.loyaltyV2 = { ...old.loyaltyV2 };
         if (old.loyaltyV2.freeDay === "reserved") {
-          if (!nextCustomer.freeDays!.reserved)
+          const count = allocatedFreeDays(old.loyaltyV2);
+          if (nextCustomer.freeDays!.reserved < count)
             throw new ApiError(
               409,
               "CONFLICT",
               "Ziua gratuită nu mai este rezervată.",
             );
-          nextCustomer.freeDays!.reserved--;
+          nextCustomer.freeDays!.reserved -= count;
           next.loyaltyV2.freeDay = "consumed";
         }
         if (old.loyaltyV2.enabled) {
@@ -1293,12 +1300,13 @@ export async function mutateBooking(
       next.bookingStatus = "cancelled";
       if (old.loyaltyV2 && !old.loyaltyV2.reversed) {
         const l = { ...old.loyaltyV2 };
+        const count = allocatedFreeDays(l);
         if (l.freeDay === "reserved") {
-          nextCustomer.freeDays!.reserved--;
-          nextCustomer.freeDays!.available++;
+          nextCustomer.freeDays!.reserved -= count;
+          nextCustomer.freeDays!.available += count;
           l.freeDay = "returned";
         } else if (l.freeDay === "consumed") {
-          nextCustomer.freeDays!.available++;
+          nextCustomer.freeDays!.available += count;
           l.freeDay = "returned";
         }
         if (l.awarded)
@@ -1809,8 +1817,8 @@ export async function releaseOnlineHold(id: string) {
     if (old.loyaltyV2 && !old.loyaltyV2.reversed && nextCustomer.freeDays) {
       const loyalty = { ...old.loyaltyV2 };
       if (loyalty.freeDay === "reserved") {
-        nextCustomer.freeDays.reserved = Math.max(0, nextCustomer.freeDays.reserved - 1);
-        nextCustomer.freeDays.available++;
+        nextCustomer.freeDays.reserved = Math.max(0, nextCustomer.freeDays.reserved - allocatedFreeDays(loyalty));
+        nextCustomer.freeDays.available += allocatedFreeDays(loyalty);
         loyalty.freeDay = "returned";
       }
       if (loyalty.awarded)

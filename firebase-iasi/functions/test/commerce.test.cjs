@@ -927,7 +927,8 @@ test('v2 reset, four confirmations earn a day, free booking reserves/consumes on
  assert.equal((await action(confirmed.body.booking,'payment-at-site')).status,409);
  const cancelled=await action(confirmed.body.booking,'cancel',{reason:'Test anulare'});assert.equal(cancelled.status,200);assert.equal(cancelled.body.loyalty.freeDays.points,4);assert.equal(cancelled.body.loyalty.freeDays.available,1);
  const another=await request();assert.equal(another.booking.pricing.totalBani,0);
- const edited=await call('PATCH',`/v1/admin/bookings/${another.booking.id}`,staff,{expectedRevision:another.booking.revision,reason:'Extindere la trei zile',details:{...input,arrival:another.booking.arrival,departure:day(offset+1)+'T10:00'}});assert.equal(edited.status,200,JSON.stringify(edited.body));assert.ok(edited.body.booking.pricing.totalBani>0);assert.equal(edited.body.loyalty.freeDays.available,1);assert.equal(edited.body.loyalty.freeDays.reserved,0);
+ const edited=await call('PATCH',`/v1/admin/bookings/${another.booking.id}`,staff,{expectedRevision:another.booking.revision,reason:'Extindere la trei zile',details:{...input,arrival:another.booking.arrival,departure:day(offset+1)+'T10:00'}});assert.equal(edited.status,200,JSON.stringify(edited.body));assert.ok(edited.body.booking.pricing.totalBani>0);assert.equal(edited.body.loyalty.freeDays.available,0);assert.equal(edited.body.loyalty.freeDays.reserved,1);
+ assert.equal(edited.body.booking.loyaltyV2.freeDaysApplied,1);
  await db.doc('publicConfig/booking').update({loyaltyEnabled:false});
  const disabled=await request();assert.ok(disabled.booking.pricing.totalBani>0);const dc=await action(disabled.booking,'confirm');assert.equal(dc.body.loyalty.freeDays.points,4);
 });
@@ -1066,10 +1067,11 @@ test("guest edits are scoped, repriced and committed once with their projections
     cancellationRequest:null, departure:end, loyaltyV2:{enabled:true,threshold:4,awarded:true,reversed:false,methodDiscount:0,freeDay:"consumed"} });
   const customerRef=db.doc("customers/"+b.customerId);
   const before=(await customerRef.get()).data();
-  const free=await preview(next); assert.equal(free.status,200); assert.equal(free.body.returnsFreeDay,true);
+  const free=await preview(next); assert.equal(free.status,200); assert.equal(free.body.returnsFreeDay,false);
   const saved=await apply({...next,token:free.body.token}); assert.equal(saved.status,200);
   const after=(await customerRef.get()).data();
-  assert.equal(after.freeDays.available,before.freeDays.available+1);
+  assert.equal(after.freeDays.available,before.freeDays.available);
+  assert.equal(saved.body.booking.pricing.freeDaysApplied,1);
   assert.equal(after.freeDays.points,before.freeDays.points);assert.equal(after.reservationCount,before.reservationCount);
 });
 test("online checkout charges through Stripe; pay-at-parking never does", async () => {
@@ -1128,13 +1130,13 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
   const reset = await call("PUT", "/v1/admin/config", staff, settings(current, { capacity: 20, onlineDiscountPercent: 0 }));
   assert.equal(reset.status, 200, JSON.stringify(reset.body));
   current = reset.body.config;
-  async function request(method, plate, offset) {
+  async function request(method, plate, offset, days = 2) {
     const data = {
       ...input,
       licensePlate: plate,
       paymentMethod: method,
       arrival: day(offset) + "T10:00",
-      departure: day(offset + 2) + "T10:00",
+      departure: day(offset + days) + "T10:00",
     };
     const quote = (await call("POST", "/v1/quotes", guest, {
       arrival: data.arrival,
@@ -1241,6 +1243,53 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
   assert.equal(expired.expired >= 1, true);
   assert.equal((await getFirestore().doc(`bookings/${expiring.body.booking.id}`).get()).get("bookingStatus"), "cancelled");
   assert.equal((await request("online", "IS 36 NEW", 440)).status, 200);
+  const settingsRef = getFirestore().doc("publicConfig/booking");
+  const customerRef = getFirestore().doc(`customers/${online.body.loyalty.id}`);
+  const priorConfig = (await settingsRef.get()).data();
+  const priorFreeDays = (await customerRef.get()).get("freeDays");
+  try {
+    await settingsRef.update({ loyaltyEnabled: true, loyaltyVersion: 2, dailyRateBani: 3000, onlineDiscountPercent: 15, atParkingDiscountPercent: 0 });
+    await customerRef.update({ freeDays: { points: 4, progress: 0, available: 1, reserved: 0, debt: 0 } });
+    const ten = await request("online", "IS 37 ZEC", 450, 10);
+    assert.equal(ten.status, 200, JSON.stringify(ten.body));
+    const { pricing, loyaltyV2 } = ten.body.booking;
+    assert.equal(pricing.totalBeforeLoyaltyBani, 25500);
+    assert.equal(pricing.totalBani, 22950);
+    assert.equal(loyaltyV2.freeDaysApplied, 1);
+    const intent = [...intents.values()].find((item) => item.metadata.bookingId === ten.body.booking.id);
+    assert.equal(intent.amount, 22950);
+    await getFirestore().doc(`bookings/${ten.body.booking.id}`).update({ paymentHoldExpiresAt: Timestamp.fromMillis(Date.now() - 1000) });
+    await expireOnlineHolds();
+    assert.equal((await customerRef.get()).get("freeDays.available"), 1);
+
+    await customerRef.update({ "freeDays.available": 3 });
+    const multiday = await request("at_parking", "IS 38 MUL", 470, 3);
+    assert.equal(multiday.status, 200, JSON.stringify(multiday.body));
+    assert.equal(multiday.body.booking.pricing.totalBani, 0);
+    assert.equal(multiday.body.loyalty.freeDays.reserved, 3);
+    const shortened = await call("PATCH", `/v1/admin/bookings/${multiday.body.booking.id}`, staff, {
+      expectedRevision: multiday.body.booking.revision,
+      reason: "Scurtare rezervare",
+      details: { ...input, licensePlate: "IS 38 MUL", arrival: day(470) + "T10:00", departure: day(471) + "T10:00" },
+    });
+    assert.equal(shortened.status, 200, JSON.stringify(shortened.body));
+    assert.equal(shortened.body.loyalty.freeDays.reserved, 1);
+    assert.equal(shortened.body.loyalty.freeDays.available, 2);
+    const cancelled = await action(shortened.body.booking, "cancel", { reason: "Test anulare" });
+    assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+    assert.equal(cancelled.body.loyalty.freeDays.available, 3);
+    const beforeFree = creates;
+    const fullyCovered = await request("online", "IS 39 ZERO", 475, 3);
+    assert.equal(fullyCovered.status, 200, JSON.stringify(fullyCovered.body));
+    assert.equal(fullyCovered.body.booking.pricing.totalBani, 0);
+    assert.equal(fullyCovered.body.booking.loyaltyV2.freeDay, "consumed");
+    assert.equal(fullyCovered.body.loyalty.freeDays.reserved, 0);
+    assert.equal(creates, beforeFree);
+  } finally {
+    await settingsRef.set(priorConfig);
+    if (priorFreeDays) await customerRef.update({ freeDays: priorFreeDays });
+  }
+
 });
 
 test("admin can confirm a stay that fills every day, guests cannot", async () => {

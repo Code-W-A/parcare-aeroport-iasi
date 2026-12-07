@@ -1,4 +1,4 @@
-import type { FreeDayState, LoyaltyRecord } from "../contracts";
+import type { BookingRecord, FreeDayState, LoyaltyRecord } from "../contracts";
 export const zeroFreeDays = (): FreeDayState => ({
   points: 0,
   progress: 0,
@@ -39,4 +39,11 @@ export function reverseDay(
     s.progress = threshold - 1;
   } else s.debt++;
   return s;
+}
+
+
+export function allocatedFreeDays(loyalty: BookingRecord["loyaltyV2"]): number {
+  return loyalty?.freeDay === "reserved" || loyalty?.freeDay === "consumed"
+    ? loyalty.freeDaysApplied ?? 1
+    : 0;
 }

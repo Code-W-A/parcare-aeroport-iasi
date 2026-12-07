@@ -55,7 +55,7 @@ export type BookingStatus = "requested" | "pending_payment" | "confirmed" | "can
 export type PaymentStatus = "unpaid" | "paid_at_site" | "paid_online";
 export type MovementStatus = "waiting" | "parked" | "departed";
 export type BookingEdit = Pick<BookingInput, "arrival" | "departure" | "licensePlate"> & { expectedRevision: number };
-export type BookingEditPreview = { totalBani: number; returnsFreeDay: boolean; token: string };
+export type BookingEditPreview = { totalBani: number; returnsFreeDay: boolean; freeDaysReturned?: number; token: string };
 export type BookingConfig = {
   operatorPhone?: string;
   privacyPolicyUrl?: string;
@@ -78,6 +78,8 @@ export type BookingConfig = {
   departureReminderMinutes: number;
 };
 export type Pricing = {
+  freeDaysApplied?: number;
+  totalBeforeLoyaltyBani?: number;
   discountSource?: "method" | "loyalty" | "none";
   manualAdjustmentBani: number;
   discountPercent: number;
@@ -109,7 +111,7 @@ export type BookingInput = {
   departure: string;
 };
 export type BookingRecord = BookingInput & {
-  loyaltyV2?: { enabled: boolean; threshold: number; freeDay: "none" | "reserved" | "consumed" | "returned"; awarded: boolean; reversed: boolean; methodDiscount: number };
+  loyaltyV2?: { enabled: boolean; threshold: number; freeDay: "none" | "reserved" | "consumed" | "returned"; freeDaysApplied?: number; awarded: boolean; reversed: boolean; methodDiscount: number };
   id: string;
   code: string;
   ownerUid: string | null;
