@@ -19,6 +19,7 @@ import {
 } from "./domain";
 import { beginOnlinePayment, expireOnlineHolds, onlinePaymentView } from "./online-payment";
 import { paymentsConfigured } from "./stripe-client";
+import { previewBookingDeletion, previewCustomerDeletion } from "./deletion-preview";
 import {
   availability,
   adjustLoyalty,
@@ -60,6 +61,22 @@ export function commerceRouter() {
       handler(req, res).catch(next);
     };
   const key = (r: express.Request) => r.header("idempotency-key");
+  router.get(
+    "/admin/bookings/:id/deletion-preview",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      if (staff.role !== "admin") throw new ApiError(403, "FORBIDDEN", "Doar administratorul poate șterge date.");
+      res.json(await previewBookingDeletion(id(req.params.id)));
+    }),
+  );
+  router.get(
+    "/admin/customers/:id/deletion-preview",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      if (staff.role !== "admin") throw new ApiError(403, "FORBIDDEN", "Doar administratorul poate șterge date.");
+      res.json(await previewCustomerDeletion(id(req.params.id)));
+    }),
+  );
   router.get(
     "/config",
     route(async (_req, res) => res.json({ config: await getConfig() })),
