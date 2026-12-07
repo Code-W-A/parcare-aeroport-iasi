@@ -3,9 +3,9 @@ import { detailFields, type CustomerDetails } from "../../lib/booking-details";
 export function CustomerDetailsForm({
   value,
   onChange,
-  emailAction,
+  emailReadOnly,
 }: {
-  emailAction?: React.ReactNode;
+  emailReadOnly?: boolean;
   value: CustomerDetails;
   onChange: (d: CustomerDetails) => void;
 }) {
@@ -55,6 +55,7 @@ export function CustomerDetailsForm({
                 <input
                   type={key === "email" ? "email" : "text"}
                   required={key !== "orderNotes"}
+                  readOnly={key === "email" && emailReadOnly}
                   maxLength={max}
                   value={value[key]}
                   onChange={(e) =>
@@ -62,7 +63,6 @@ export function CustomerDetailsForm({
                   }
                 />
               </label>
-              {key === "email" && emailAction}
             </div>
           ))}
       </div>

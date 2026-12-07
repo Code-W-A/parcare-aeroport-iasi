@@ -15,6 +15,7 @@ import {
   localTime,
   normalize,
   periodSchema,
+  phoneSchema,
   revisionSchema,
   bookingDto,
 } from "./domain";
@@ -24,6 +25,7 @@ import {
   availability,
   adjustLoyalty,
   createBooking,
+  registerCustomer,
   getConfig,
   mutateBooking,
   quoteFor,
@@ -221,14 +223,7 @@ export function commerceRouter() {
           ...(snap.data() || {
             ...emptyCustomer(
               `guest_${user.uid}`,
-              {
-                name: "",
-                phone: "",
-                licensePlate: "",
-                flight: "",
-                arrival: "",
-                departure: "",
-              },
+              { name: "", phone: "" },
               user.uid,
             ),
             revision: 0,
@@ -257,12 +252,9 @@ export function commerceRouter() {
         .extend({
           manualTotalBani: z.number().int().min(0).max(100_000_000).optional(),
           reason: z.string().trim().max(500).optional(),
-          configRevision: revisionSchema.optional(),
-          linkedGuestUid: z.string().min(1).max(128).optional(),
           customerId: z
             .string()
-            .regex(/^[A-Za-z0-9_-]{1,128}$/)
-            .optional(),
+            .regex(/^[A-Za-z0-9_-]{1,128}$/),
         })
         .strict()
         .parse(req.body);
@@ -462,6 +454,18 @@ export function commerceRouter() {
           ["reservationCount"],
         ),
       );
+    }),
+  );
+  router.post(
+    "/admin/customers",
+    route(async (req, res) => {
+      const staff = await staffSession(req);
+      const input = z.object({
+        name: staffInputSchema.shape.name,
+        phone: phoneSchema,
+        email: z.string().trim().toLowerCase().email().max(254),
+      }).strict().parse(req.body);
+      res.json(await registerCustomer(staff.uid, input, key(req)));
     }),
   );
   router.get(

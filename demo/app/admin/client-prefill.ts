@@ -12,7 +12,7 @@ export function prefillBookingFromCustomer(
   const details: CustomerDetails = booking?.customerDetails
     ? { ...booking.customerDetails, orderNotes: "" }
     : emptyDetails(customer.name, customer.email);
-  if (!details.email) details.email = customer.email;
+  details.email = customer.email || "";
   const name =
     `${details.firstName} ${details.lastName}`.trim() ||
     booking?.name ||
@@ -20,7 +20,7 @@ export function prefillBookingFromCustomer(
   return {
     customerDetails: details,
     name,
-    phone: booking?.phone || customer.phone,
+    phone: customer.phone || booking?.phone || "",
     licensePlate: booking?.licensePlate || "",
     flight: "",
     arrival: "",

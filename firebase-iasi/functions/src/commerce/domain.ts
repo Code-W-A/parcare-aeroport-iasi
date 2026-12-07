@@ -226,7 +226,7 @@ export function bookingDto(
 }
 export function emptyCustomer(
   id: string,
-  input: BookingInput,
+  input: Pick<BookingInput, "name" | "phone">,
   ownerUid: string | null,
   email = "",
 ): LoyaltyRecord {

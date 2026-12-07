@@ -59,6 +59,20 @@ export function commandRef(
     );
   return db().doc(`idempotency/${hash([actor, scope, key])}`);
 }
+async function ownedCustomer(tx: Transaction, uid: string) {
+  const canonical = await tx.get(db().doc(`customers/guest_${uid}`));
+  if (canonical.exists) {
+    if (canonical.get("ownerUid") !== uid)
+      throw new ApiError(409, "CONFLICT", "Fișa clientului are o asociere nevalidă.");
+    return canonical;
+  }
+  const owned = await tx.get(
+    db().collection("customers").where("ownerUid", "==", uid).limit(2),
+  );
+  if (owned.size > 1)
+    throw new ApiError(409, "CONFLICT", "Contul are mai mulți clienți. Verifică fișele existente.");
+  return owned.docs[0];
+}
 async function customerIdForGuest(uid: string) {
   const guestId = `guest_${uid}`;
   const owned = await db()
@@ -300,6 +314,44 @@ function customerWrite(tx: Transaction, customer: LoyaltyRecord) {
   if (customer.ownerUid)
     tx.set(db().doc(`users/${customer.ownerUid}/meta/loyalty`), customer);
 }
+export async function registerCustomer(
+  actor: string,
+  input: Pick<LoyaltyRecord, "name" | "phone" | "email">,
+  key: string | undefined,
+) {
+  const idem = commandRef(actor, "register-customer", key);
+  const fingerprint = hash(input);
+  return db().runTransaction(async (tx) => {
+    const seen = await tx.get(idem);
+    if (seen.exists) {
+      if (seen.get("fingerprint") !== fingerprint)
+        throw new ApiError(409, "CONFLICT", "Cheia a fost folosită pentru alt client.");
+      return seen.get("result") as { customer: LoyaltyRecord; created: boolean };
+    }
+    const [guest, matches] = await Promise.all([
+      matchingGuest(tx, input.email),
+      tx.get(db().collection("customers").where("email", "==", input.email).limit(2)),
+    ]);
+    const owned = guest ? await ownedCustomer(tx, guest.id) : undefined;
+    if (matches.size > 1 || (owned && matches.size === 1 && matches.docs[0].id !== owned.id))
+      throw new ApiError(409, "CONFLICT", "Există mai multe fișe pentru acest email. Alege clientul din rezultate.");
+    const existing = owned || matches.docs[0];
+    if (existing) {
+      const { searchPrefixes, ...data } = existing.data()!;
+      const result = { customer: { ...data, id: existing.id } as LoyaltyRecord, created: false };
+      tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
+      return result;
+    }
+    const id = guest ? `guest_${guest.id}` : `manual_${randomUUID()}`;
+    const config = await tx.get(configRef());
+    const empty = emptyCustomer(id, input, guest?.id || null, input.email);
+    const customer = config.get("loyaltyVersion") === 2 ? initializeFreeDays(empty) : empty;
+    customerWrite(tx, customer);
+    const result = { customer, created: true };
+    tx.create(idem, { fingerprint, result, createdAt: Timestamp.now() });
+    return result;
+  });
+}
 function scheduleReminders(
   tx: Transaction,
   id: string,
@@ -383,7 +435,6 @@ export type CreateInput = BookingInput & {
   benefitRevision?: number;
   expiresAt?: string;
   customerId?: string;
-  linkedGuestUid?: string;
   manualTotalBani?: number;
   reason?: string;
 };
@@ -432,76 +483,52 @@ export async function createBooking(
     if (guest && !profile?.exists)
       throw new ApiError(409, "CONFLICT", "Completează întâi profilul guest.");
     const contactEmail = input.customerDetails?.email?.toLowerCase().trim() || "";
-    let linked = !guest && input.linkedGuestUid
-      ? await matchingGuest(tx, contactEmail) : null;
-    if (input.linkedGuestUid && (!linked || linked.id !== input.linkedGuestUid || input.customerId))
-      throw new ApiError(409, "CONFLICT", "Asocierea nu mai este validă. Caută din nou clientul.");
-    let guestCustomerId = `guest_${actor}`;
-    let emailCustomerId = "";
-    if (guest) {
-      const owned = await tx.get(
-        db().collection("customers").where("ownerUid", "==", actor).limit(2),
-      );
-      const exact = owned.docs.find((doc) => doc.id === guestCustomerId);
-      if (!exact && owned.size === 1) guestCustomerId = owned.docs[0].id;
-      else if (!exact && owned.size > 1)
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "Contul are mai mulți clienți. Contactează operatorul.",
-        );
-    } else if (!input.linkedGuestUid && !input.customerId && contactEmail) {
-      const matches = await tx.get(
-        db().collection("customers").where("email", "==", contactEmail).limit(2),
-      );
-      if (matches.size > 1)
-        throw new ApiError(
-          409,
-          "CONFLICT",
-          "Există mai mulți clienți cu acest email. Alege clientul din listă.",
-        );
-      if (matches.size === 1) {
-        emailCustomerId = matches.docs[0].id;
-        const owner = matches.docs[0].get("ownerUid") as string | null;
-        if (owner) {
-          const profileMatch = await matchingGuest(tx, contactEmail);
-          if (profileMatch?.id === owner) linked = profileMatch;
-        }
-      }
-    }
+    if (!guest && !input.customerId)
+      throw new ApiError(400, "VALIDATION_ERROR", "Selectează un client.");
+    const owned = guest ? await ownedCustomer(tx, actor) : undefined;
     const customerId = guest
-      ? guestCustomerId
-      : input.linkedGuestUid
-        ? `guest_${linked!.id}`
-        : input.customerId || emailCustomerId || `manual_${hash(input.phone.replace(/\D/g, ""))}`;
+      ? owned?.id || `guest_${actor}`
+      : input.customerId!;
     const [configSnap, customerSnap] = await tx.getAll(
       configRef(),
       db().doc(`customers/${customerId}`),
     );
     const config = (configSnap.data() || defaultConfig) as BookingConfig;
-    if (input.linkedGuestUid && linked && input.configRevision !== config.revision)
-      throw new ApiError(409, "CONFLICT", "Setările au fost modificate. Caută din nou clientul.");
     if (guest && !config.requestsEnabled)
       throw new ApiError(
         409,
         "CONFLICT",
         "Cererile de rezervare nu sunt activate momentan.",
       );
-    if (!guest && input.customerId && !customerSnap.exists)
+    if (!guest && !customerSnap.exists)
       throw new ApiError(
         404,
         "NOT_FOUND",
         "Clientul selectat nu mai este disponibil.",
       );
-    if (linked && customerSnap.exists && customerSnap.get("ownerUid") !== linked.id)
-      throw new ApiError(409, "CONFLICT", "Selectează profilul verificat al clientului.");
     const customer = (customerSnap.data() ||
       emptyCustomer(
         customerId,
         input,
-        guest ? actor : linked?.id || null,
-        linked?.get("email") || profile?.get("email") || contactEmail,
+        guest ? actor : null,
+        profile?.get("email") || contactEmail,
       )) as LoyaltyRecord;
+    let updateCustomerEmail = guest && !!contactEmail;
+    if (!guest) {
+      const storedEmail = customer.email?.trim().toLowerCase();
+      if (storedEmail && storedEmail !== contactEmail)
+        throw new ApiError(409, "CONFLICT", "Emailul s-a modificat. Selectează din nou clientul.");
+      if (!storedEmail && contactEmail && !customer.ownerUid) {
+        const [matches, guestMatch] = await Promise.all([
+          tx.get(db().collection("customers").where("email", "==", contactEmail).limit(1)),
+          matchingGuest(tx, contactEmail),
+        ]);
+        if (!matches.empty || guestMatch)
+          throw new ApiError(409, "CONFLICT", "Emailul este deja asociat. Caută și selectează fișa existentă.");
+        updateCustomerEmail = true;
+      }
+    }
+    const linked = !guest && !!customer.ownerUid;
     if (guest) {
       if (
         input.configRevision !== config.revision ||
@@ -683,7 +710,7 @@ export async function createBooking(
       ...(v2 ? initializeFreeDays(customer) : customer),
       name: input.name,
       phone: input.phone,
-      ...(contactEmail ? { email: contactEmail } : {}),
+      ...(updateCustomerEmail ? { email: contactEmail } : {}),
       revision: customer.revision + 1,
       reservationCount: customer.reservationCount + (guest ? 0 : 1),
       ...(useBenefit

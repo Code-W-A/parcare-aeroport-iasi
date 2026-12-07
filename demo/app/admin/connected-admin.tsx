@@ -6,6 +6,7 @@ import {
 } from "./customer-details";
 import { emptyDetails, detailErrors } from "../../lib/booking-details";
 import { prefillBookingFromCustomer } from "./client-prefill";
+import { CustomerPicker } from "./customer-picker";
 import { useEffect, useRef, useState, type ChangeEvent, type FocusEvent } from "react";
 import { Bell, CarFront, LogOut, Menu, Plus, RefreshCw, X } from "lucide-react";
 import {
@@ -110,7 +111,7 @@ export function ConnectedAdmin({
     [menu, setMenu] = useState(false),
     [now, setNow] = useState(() => localTime()),
     [selection, setSelection] = useState<BookingRecord | "new" | null>(null),
-    [preset, setPreset] = useState<ClientPreset | null>(null);
+    [preset, setPreset] = useState<LoyaltyRecord | null>(null);
   const toast = useToast(),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -319,33 +320,11 @@ export function ConnectedAdmin({
     toast.show("Operațiunea a fost salvată.");
     invalidateAdmin(["/admin/bookings", "/admin/customers", "/admin/reports"]);
   }
-  async function bookFor(client: LoyaltyRecord) {
-    await run(async () => {
-      const history = await staffRequest<Page<BookingRecord>>(
-        `/admin/customers/${client.id}/bookings?limit=1`,
-      );
-      const values = prefillBookingFromCustomer(client, history.items[0]);
-      values.arrival = localTime();
-      const linked =
-        !!client.ownerUid && client.id === `guest_${client.ownerUid}`;
-      let configRevision = 0;
-      if (linked && client.email) {
-        const match = await staffRequest<{
-          match: { uid: string; configRevision: number } | null;
-        }>("/admin/customer-match", "POST", { email: client.email });
-        if (match.match?.uid === client.ownerUid)
-          configRevision = match.match.configRevision;
-      }
-      setPreset({
-        customerId: linked ? "" : client.id,
-        linkedGuestUid: linked ? client.ownerUid || "" : "",
-        configRevision,
-        values,
-      });
-      setClientRecord(null);
-      setCustomer(null);
-      setSelection("new");
-    });
+  function bookFor(client: LoyaltyRecord) {
+    setPreset(client);
+    setClientRecord(null);
+    setCustomer(null);
+    setSelection("new");
   }
   async function open(id: string) {
     await run(async () => {
@@ -1028,7 +1007,7 @@ export function ConnectedAdmin({
       </div>
       {selection && (
         <BookingEditor
-          key={selection === "new" ? `new-${preset?.customerId || preset?.linkedGuestUid || "blank"}` : selection.id}
+          key={selection === "new" ? `new-${preset?.id || "blank"}` : selection.id}
           booking={selection === "new" ? undefined : selection}
           preset={selection === "new" ? preset : null}
           onClose={() => {
@@ -1161,12 +1140,6 @@ function BookingTable({
     </>
   );
 }
-type ClientPreset = {
-  customerId: string;
-  linkedGuestUid: string;
-  configRevision: number;
-  values: BookingInput;
-};
 function BookingEditor({
   booking,
   preset,
@@ -1174,7 +1147,7 @@ function BookingEditor({
   onSaved,
 }: {
   booking?: BookingRecord;
-  preset?: ClientPreset | null;
+  preset?: LoyaltyRecord | null;
   onClose: () => void;
   onSaved: (b: BookingRecord) => void;
 }) {
@@ -1188,29 +1161,9 @@ function BookingEditor({
     [reason, setReason] = useState(""),
     [auditCursor, setAuditCursor] = useState(""),
     [auditRows, setAuditRows] = useState<AuditRecord[]>([]);
-  type GuestMatch = {uid: string; name: string; email: string; configRevision: number; loyalty: string};
-  const pinned = useRef(Boolean(preset?.customerId || preset?.linkedGuestUid));
-  const [match, setMatch] = useState<GuestMatch | null>(
-    preset?.linkedGuestUid
-      ? {
-          uid: preset.linkedGuestUid,
-          name: preset.values.name,
-          email: preset.values.customerDetails?.email || "",
-          configRevision: preset.configRevision,
-          loyalty: "",
-        }
-      : null,
-  );
-  const [linkedUid, setLinkedUid] = useState(preset?.linkedGuestUid || "");
-  const [selectedCustomerId, setSelectedCustomerId] = useState(preset?.customerId || "");
-  const [clientQuery, setClientQuery] = useState("");
-  const [suggestions, setSuggestions] = useState<LoyaltyRecord[]>([]);
-  const [matchMessage, setMatchMessage] = useState(
-    preset?.values.name ? `${preset.values.name} · ${preset.values.customerDetails?.email || preset.values.phone}` : "",
-  );
-  const [linkNeedsReview, setLinkNeedsReview] = useState(false);
-  const [searching, setSearching] = useState(false);
-  const lookupVersion = useRef(0);
+  const [selectedCustomer, setSelectedCustomer] = useState(preset || null);
+  const [picker, setPicker] = useState<"search" | "new" | null>(null);
+  const [loadingCustomer, setLoadingCustomer] = useState(!!preset);
   const [manualTotal, setManualTotal] = useState("");
   const [clientVehicles, setClientVehicles] = useState<SavedCar[]>([]);
   const [carMode, setCarMode] = useState<"saved" | "new">("new");
@@ -1229,74 +1182,23 @@ function BookingEditor({
           departure: booking.departure,
         }
       : {
-          ...(preset?.values || {
-            customerDetails: emptyDetails(),
-            name: "",
-            phone: "",
-            licensePlate: "",
-            flight: "",
-          }),
-          arrival: preset?.values.arrival || localTime(),
-          departure: preset?.values.departure || "",
+          customerDetails: emptyDetails(),
+          name: "",
+          phone: "",
+          licensePlate: "",
+          flight: "",
+          arrival: localTime(),
+          departure: "",
         },
   );
-  useEffect(() => {
-    if (current) return;
-    const term = clientQuery.trim();
-    if (term.length < 2) {
-      setSuggestions([]);
-      return;
-    }
-    const timer = setTimeout(() => {
-      void staffRequest<Page<LoyaltyRecord>>(
-        `/admin/customers?directory=true&search=${encodeURIComponent(term)}&limit=8`,
-      )
-        .then((page) => setSuggestions(page.items))
-        .catch(() => setSuggestions([]));
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [clientQuery, current]);
-  useEffect(() => {
-    if (current || pinned.current) return;
-    const email = values.customerDetails?.email.trim().toLowerCase() || "";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
-    const version = ++lookupVersion.current;
-    const timer = setTimeout(() => {
-      setSearching(true);
-      void staffRequest<{ match: GuestMatch | null }>(
-        "/admin/customer-match",
-        "POST",
-        { email },
-      )
-        .then((result) => {
-          if (version !== lookupVersion.current || pinned.current) return;
-          setMatch(result.match);
-          setLinkedUid(result.match?.uid || "");
-          if (result.match) setSelectedCustomerId("");
-          setMatchMessage(
-            result.match
-              ? `Cont în aplicație: ${result.match.name || result.match.email}. Rezervarea se asociază automat.`
-              : "",
-          );
-        })
-        .catch((e) => {
-          if (version === lookupVersion.current)
-            setMatchMessage(e instanceof Error ? e.message : "Căutarea a eșuat.");
-        })
-        .finally(() => {
-          if (version === lookupVersion.current) setSearching(false);
-        });
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [values.customerDetails?.email, current]);
-  function pickCar(car: SavedCar, appCar: boolean) {
-    const historyCar = car.id.startsWith("history-");
-    setCarMode(appCar && !historyCar ? "saved" : "new");
-    setSelectedCarId(appCar && !historyCar ? car.id : "");
+  function pickCar(car: SavedCar) {
+    const appCar = !car.id.startsWith("history-");
+    setCarMode(appCar ? "saved" : "new");
+    setSelectedCarId(appCar ? car.id : "");
     setValues((old) => ({
       ...old,
       licensePlate: car.plate,
-      ...(appCar && !historyCar
+      ...(appCar
         ? { savedCarId: car.id }
         : { savedCarId: undefined }),
       ...(old.customerDetails
@@ -1310,131 +1212,54 @@ function BookingEditor({
         : {}),
     }));
   }
-  async function loadClientVehicles(
-    clientId: string,
-    seedPlate?: string,
-  ) {
-    const app = await staffRequest<{ vehicles: SavedCar[]; source: "app" | "none" }>(
-      `/admin/customers/${clientId}/vehicles`,
-    );
-    let list = app.vehicles;
-    if (!list.length) {
-      const history = await staffRequest<Page<BookingRecord>>(
-        `/admin/customers/${clientId}/bookings?limit=20`,
-      );
-      const seen = new Set<string>();
-      for (const row of history.items) {
-        const key = plateKey(row.licensePlate);
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        list = [
-          ...list,
-          {
+  useEffect(() => {
+    if (current || !selectedCustomer) return;
+    let active = true;
+    const client = selectedCustomer;
+    async function loadCustomer() {
+      const [history, saved] = await Promise.allSettled([
+        staffRequest<Page<BookingRecord>>(`/admin/customers/${client.id}/bookings?limit=20`),
+        staffRequest<{ vehicles: SavedCar[] }>(`/admin/customers/${client.id}/vehicles`),
+      ]);
+      if (!active) return;
+
+      const bookings = history.status === "fulfilled" ? history.value.items : [];
+      const next = prefillBookingFromCustomer(client, bookings[0]);
+      const vehicles = saved.status === "fulfilled" ? [...saved.value.vehicles] : [];
+      if (vehicles.length === 0) {
+        const used = new Set<string>();
+        for (const row of bookings) {
+          const key = plateKey(row.licensePlate);
+          if (!key || used.has(key)) continue;
+          used.add(key);
+          vehicles.push({
             id: `history-${key}`,
             plate: row.licensePlate,
             model: row.customerDetails?.carModel || "",
             type: row.customerDetails?.carType || "",
-          },
-        ];
+          });
+        }
       }
+      setClientVehicles(vehicles);
+      setValues((old) => ({ ...next, arrival: old.arrival, departure: old.departure }));
+      const car = vehicles.find((item) => plateKey(item.plate) === plateKey(next.licensePlate)) || vehicles[0];
+      if (car) pickCar(car);
+      if (history.status === "rejected" || saved.status === "rejected")
+        setError("Unele date anterioare nu s-au încărcat. Verifică și completează câmpurile afișate.");
+      setLoadingCustomer(false);
     }
-    setClientVehicles(list);
-    const match = seedPlate
-      ? list.find((car) => plateKey(car.plate) === plateKey(seedPlate))
-      : null;
-    if (match)
-      pickCar(
-        match,
-        app.source === "app" && !match.id.startsWith("history-"),
-      );
-    else if (list.length)
-      pickCar(
-        list[0],
-        app.source === "app" && !list[0].id.startsWith("history-"),
-      );
-    else {
-      setCarMode("new");
-      setSelectedCarId("");
-    }
-  }
-  useEffect(() => {
-    if (current || !preset) return;
-    const clientId = preset.linkedGuestUid
-      ? `guest_${preset.linkedGuestUid}`
-      : preset.customerId;
-    if (!clientId) return;
-    void loadClientVehicles(clientId, preset.values.licensePlate).catch(() => {
-      setClientVehicles([]);
-      setCarMode("new");
-    });
-  }, [
-    current,
-    preset?.customerId,
-    preset?.linkedGuestUid,
-    preset?.values.licensePlate,
-  ]);
-  async function chooseClient(client: LoyaltyRecord) {
-    const history = await staffRequest<Page<BookingRecord>>(
-      `/admin/customers/${client.id}/bookings?limit=1`,
-    );
-    const next = prefillBookingFromCustomer(client, history.items[0]);
-    next.arrival = values.arrival;
-    next.departure = values.departure;
-    const linked = !!client.ownerUid && client.id === `guest_${client.ownerUid}`;
-    pinned.current = true;
-    ++lookupVersion.current;
-    setValues(next);
-    setClientQuery("");
-    setSuggestions([]);
-    setSelectedCustomerId(linked ? "" : client.id);
-    if (linked && client.email) {
-      const result = await staffRequest<{ match: GuestMatch | null }>(
-        "/admin/customer-match",
-        "POST",
-        { email: client.email },
-      );
-      setMatch(result.match);
-      setLinkedUid(result.match?.uid === client.ownerUid ? result.match.uid : "");
-      setMatchMessage(
-        result.match
-          ? `Cont în aplicație: ${result.match.name || client.email}.`
-          : `${client.name} · ${client.email}`,
-      );
-    } else {
-      setMatch(null);
-      setLinkedUid("");
-      setMatchMessage(`${client.name} · ${client.email || client.phone}`);
-    }
-    const clientId = linked ? `guest_${client.ownerUid}` : client.id;
-    try {
-      await loadClientVehicles(clientId, next.licensePlate);
-    } catch {
-      setClientVehicles([]);
-      setCarMode("new");
-      setSelectedCarId("");
-    }
-  }
-  function clearClient() {
-    pinned.current = false;
-    ++lookupVersion.current;
-    setSelectedCustomerId("");
-    setLinkedUid("");
-    setMatch(null);
-    setMatchMessage("");
-    setSuggestions([]);
-    setClientQuery("");
+    void loadCustomer();
+    return () => { active = false; };
+  }, [current, selectedCustomer]);
+  function chooseClient(client: LoyaltyRecord) {
+    setPicker(null);
+    if (selectedCustomer === client) return;
+    setError("");
     setClientVehicles([]);
     setCarMode("new");
     setSelectedCarId("");
-    setValues((old) => ({
-      ...old,
-      name: "",
-      phone: "",
-      licensePlate: "",
-      flight: "",
-      savedCarId: undefined,
-      customerDetails: emptyDetails(),
-    }));
+    setLoadingCustomer(true);
+    setSelectedCustomer(client);
   }
   const audit = useAdminResource<Page<AuditRecord>>(
     current
@@ -1451,7 +1276,7 @@ function BookingEditor({
       );
   }, [audit.data, auditCursor]);
   async function save(action = "edit", allowOverCapacity = false) {
-    if (busy) return;
+    if (busy || (!current && (!selectedCustomer || loadingCustomer))) return;
     setBusy(true);
     setError("");
     setOverCapacity(false);
@@ -1489,11 +1314,7 @@ function BookingEditor({
             }
           : {
               ...formatted,
-              ...(linkedUid
-                ? { linkedGuestUid: linkedUid, configRevision: match?.configRevision }
-                : selectedCustomerId
-                  ? { customerId: selectedCustomerId }
-                  : {}),
+              customerId: selectedCustomer!.id,
               ...(manualTotal !== ""
                 ? {
                     manualTotalBani: Math.round(Number(manualTotal) * 100),
@@ -1510,10 +1331,6 @@ function BookingEditor({
       setAuditCursor("");
       invalidateAdmin(["/audit"]);
     } catch (e) {
-      if (!current && linkedUid && e instanceof ApiFailure && e.status === 409) {
-        setLinkNeedsReview(true);
-        setMatchMessage("Elimină asocierea pentru a căuta din nou sau pentru a salva fără profil.");
-      }
       const capacity =
         e instanceof ApiFailure &&
         e.status === 409 &&
@@ -1529,6 +1346,7 @@ function BookingEditor({
     }
   }
   return (
+    <>
     <dialog
       ref={dialog}
       className="booking-dialog"
@@ -1592,7 +1410,26 @@ function BookingEditor({
             )}
           </div>
         )}
-        {editing ? (
+        {!current && (
+          <div className="client-chip">
+            {selectedCustomer && (
+              <span>
+                <strong>{selectedCustomer.name}</strong> · {selectedCustomer.phone}
+                {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ""}
+              </span>
+            )}
+            <button type="button" className="button secondary" disabled={busy} onClick={() => setPicker("search")}>
+              {selectedCustomer ? "Schimbă clientul" : "Selectează client existent"}
+            </button>
+            {!selectedCustomer && (
+              <button type="button" className="button secondary" onClick={() => setPicker("new")}>
+                Adaugă client nou
+              </button>
+            )}
+          </div>
+        )}
+        {loadingCustomer && <p role="status">Se încarcă datele clientului…</p>}
+        {editing ? (current || (selectedCustomer && !loadingCustomer)) && (
           <form
             className="booking-entry"
             onSubmit={(event) => {
@@ -1602,42 +1439,6 @@ function BookingEditor({
           >
             <div className="booking-entry-main">
               {!current && (
-                <div className="client-suggest">
-                  <label>
-                    Client existent
-                    <input
-                      value={clientQuery}
-                      onChange={(e) => setClientQuery(e.target.value)}
-                      placeholder="Nume, telefon sau email"
-                      autoComplete="off"
-                    />
-                  </label>
-                  {suggestions.length > 0 && (
-                    <ul className="client-suggest-list">
-                      {suggestions.map((client) => (
-                        <li key={client.id}>
-                          <button type="button" onClick={() => void chooseClient(client)}>
-                            <strong>{client.name || "Client fără nume"}</strong>
-                            <small>
-                              {client.email || "—"} · {client.phone}
-                              {client.ownerUid ? " · În aplicație" : ""}
-                            </small>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {(selectedCustomerId || linkedUid) && (
-                    <p className="client-chip" role="status">
-                      <span>{matchMessage}</span>
-                      <button type="button" className="button secondary" onClick={clearClient}>
-                        Client nou
-                      </button>
-                    </p>
-                  )}
-                </div>
-              )}
-              {!current && (selectedCustomerId || linkedUid) && (
                 <div className="car-picker">
                   <span>Mașină</span>
                   <div className="car-picker-options">
@@ -1649,12 +1450,7 @@ function BookingEditor({
                         aria-pressed={
                           carMode === "saved" && selectedCarId === car.id
                         }
-                        onClick={() =>
-                          pickCar(
-                            car,
-                            !!linkedUid && !car.id.startsWith("history-"),
-                          )
-                        }
+                        onClick={() => pickCar(car)}
                       >
                         {car.plate} · {car.model || "—"} · {car.type || "—"}
                       </button>
@@ -1715,8 +1511,7 @@ function BookingEditor({
                 )
                   .filter(
                     ([key]) =>
-                      key !== "licensePlate" ||
-                      !!(current || (!selectedCustomerId && !linkedUid)),
+                      key !== "licensePlate" || !!current,
                   )
                   .map(([key, label, type]) => (
                   <label key={key}>
@@ -1767,21 +1562,9 @@ function BookingEditor({
             </div>
             {values.customerDetails ? (
               <CustomerDetailsForm
-                emailAction={!current && (matchMessage || searching) ? (
-                  <p role="status">{searching ? "Se caută contul…" : matchMessage}</p>
-                ) : undefined}
+                emailReadOnly={!current && !!selectedCustomer?.email}
                 value={values.customerDetails}
                 onChange={(customerDetails) => {
-                  if (customerDetails.email !== values.customerDetails?.email) {
-                    pinned.current = false;
-                    ++lookupVersion.current;
-                    setLinkedUid("");
-                    setSelectedCustomerId("");
-                    setMatch(null);
-                    setMatchMessage("");
-                    setSearching(false);
-                    setLinkNeedsReview(false);
-                  }
                   setValues({
                     ...values,
                     customerDetails,
@@ -1804,7 +1587,7 @@ function BookingEditor({
               </button>
             )}
             <div className="actions">
-              <button className="button primary" disabled={busy || searching || linkNeedsReview}>
+              <button className="button primary" disabled={busy}>
                 {busy ? "Se salvează…" : "Salvează"}
               </button>
               {current && (
@@ -2016,6 +1799,15 @@ function BookingEditor({
         )}
       </div>
     </dialog>
+    {picker && (
+      <CustomerPicker
+        mode={picker}
+        onClose={() => setPicker(null)}
+        onSelect={chooseClient}
+        onRegister={(input) => command("/admin/customers", input)}
+      />
+    )}
+    </>
   );
 }
 function wholeNumber(value: number | undefined, min: number, max: number) {

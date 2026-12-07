@@ -66,8 +66,6 @@ function prepareStaffBody(method, path, body) {
     }
     return body;
   }
-  if (method === "POST" && path === "/v1/admin/bookings" && !body.customerDetails)
-    return { ...body, customerDetails: staffDetails(body.name) };
   if (
     method === "PATCH" &&
     /^\/v1\/admin\/bookings\/[^/]+$/.test(path) &&
@@ -82,6 +80,28 @@ function prepareStaffBody(method, path, body) {
       },
     };
   return body;
+}
+async function manualBooking(user, body, idem = key()) {
+  const snapshot = body.customerId
+    ? await getFirestore().doc(`customers/${body.customerId}`).get()
+    : null;
+  const details = body.customerDetails || staffDetails(
+    body.name,
+    snapshot?.get("email") || `staff-${body.phone.replace(/\D/g, "")}@example.com`,
+  );
+  let customerId = body.customerId;
+  if (!customerId) {
+    const registration = await call("POST", "/v1/admin/customers", user, {
+      name: body.name,
+      phone: body.phone,
+      email: details.email,
+    });
+    assert.equal(registration.status, 200, JSON.stringify(registration.body));
+    customerId = registration.body.customer.id;
+  }
+  return call("POST", "/v1/admin/bookings", user, {
+    ...body, customerId, customerDetails: details,
+  }, idem);
 }
 async function call(method, path, user, body, idem = key()) {
   const payload = prepareStaffBody(method, path, body);
@@ -354,7 +374,7 @@ test("one-use benefits cannot be reserved concurrently; unpaid cancellation rele
   assert.equal(cancelPaid.body.loyalty.benefitStatus, "consumed");
 });
 test("paid edits preserve financial snapshot, carry difference and audit; manual loyalty requires reason", async () => {
-  const created = await call("POST", "/v1/admin/bookings", staff, {
+  const created = await manualBooking(staff, {
     ...input,
     phone: "0700999888",
   });
@@ -425,14 +445,14 @@ test("manual totals require a reason and cannot overwrite a collected amount", a
   const details = { ...input, phone: "0700555999" };
   assert.equal(
     (
-      await call("POST", "/v1/admin/bookings", staff, {
+      await manualBooking(staff, {
         ...details,
         manualTotalBani: 5100,
       })
     ).status,
     400,
   );
-  const created = await call("POST", "/v1/admin/bookings", staff, {
+  const created = await manualBooking(staff, {
     ...details,
     manualTotalBani: 5100,
     reason: "Tarif agreat cu clientul",
@@ -462,7 +482,7 @@ test("notification watermark and individual reads do not erase newer unread mess
   const all = (await call("POST", "/v1/notifications/read-all", guest, {})).body
     .meta;
   assert.equal(all.unread, 0);
-  const created = await call("POST", "/v1/admin/bookings", staff, {
+  const created = await manualBooking(staff, {
     ...input,
     customerId: customer.id,
   });
@@ -484,7 +504,7 @@ test("notification watermark and individual reads do not erase newer unread mess
 });
 test("reminders are indexed, version-aware and idempotent", async () => {
   const b = (
-    await call("POST", "/v1/admin/bookings", staff, {
+    await manualBooking(staff, {
       ...input,
       customerId: customer.id,
     })
@@ -505,8 +525,11 @@ test("reminders are indexed, version-aware and idempotent", async () => {
   );
 });
 test("filters, OR date semantics, stable pagination, recurring projection and complete CSV export", async () => {
-  const fresh = await call("POST", "/v1/admin/bookings", staff, {
+  const directory = await call("GET", "/v1/admin/customer-lookup?search=0700999888", staff);
+  assert.equal(directory.status, 200);
+  const fresh = await manualBooking(staff, {
     ...input,
+    customerId: directory.body.items[0].id,
     phone: "0700999888",
   });
   assert.equal(fresh.status, 200);
@@ -759,7 +782,7 @@ test("availability peak, adjacent periods, normalized plates, concurrent last pl
   const db=getFirestore();
   await db.doc('publicConfig/booking').update({capacity:1,onlineDiscountPercent:20,atParkingDiscountPercent:5});
   const selection={...input,arrival:day(90)+'T10:00',departure:day(92)+'T10:00',licensePlate:'IS 99 NEW'};
-  const first=await call('POST','/v1/admin/bookings',staff,selection); assert.equal(first.status,200,JSON.stringify(first.body));
+  const first=await manualBooking(staff,selection); assert.equal(first.status,200,JSON.stringify(first.body));
   const legacyRef = db.doc('bookings/' + first.body.booking.id);
   await legacyRef.update({ licensePlate: 'is-99-new' });
   for (const term of ['is99new', 'IS-99-NEW', 'IS 99 NEW']) {
@@ -770,7 +793,7 @@ test("availability peak, adjacent periods, normalized plates, concurrent last pl
   const check=await call('POST','/v1/availability',guest,{...selection,licensePlate:'IS-99-NEW'});assert.equal(check.body.duplicateReservation,true);assert.equal(check.body.available,false);
   const adjacent=await call('POST','/v1/availability',guest,{...selection,arrival:selection.departure,departure:day(94)+'T10:00'});assert.equal(adjacent.body.available,true);
   const offer=await call('POST','/v1/quotes',guest,{arrival:day(95)+'T10:00',departure:day(97)+'T10:00',paymentMethod:'online'}); assert.equal(offer.body.quote.discountPercent,20);
-  const concurrent=await Promise.all(['IS 11 CC','IS 22 CC'].map(licensePlate=>call('POST','/v1/admin/bookings',staff,{...selection,licensePlate,arrival:day(100)+'T10:00',departure:day(102)+'T10:00'})));assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);
+  const concurrent=await Promise.all(['IS 11 CC','IS 22 CC'].map(licensePlate=>manualBooking(staff,{...selection,licensePlate,arrival:day(100)+'T10:00',departure:day(102)+'T10:00'})));assert.deepEqual(concurrent.map(r=>r.status).sort(),[200,409]);
   const q=await call('POST','/v1/quotes',guest,{arrival:day(110)+'T10:00',departure:day(112)+'T10:00',paymentMethod:'at_parking'});
   const created=await call('POST','/v1/bookings/requests',guest,{...selection,arrival:q.body.quote.arrival,departure:q.body.quote.departure,paymentMethod:'at_parking',configRevision:q.body.quote.configRevision,benefitRevision:q.body.quote.benefitRevision,expiresAt:q.body.quote.expiresAt}); assert.equal(created.status,200,JSON.stringify(created.body));
   let b=created.body.booking;assert.equal(b.paymentStatus,'unpaid');assert.equal(b.paymentMethod,'at_parking');
@@ -865,10 +888,16 @@ test("manual verified association shares the reservation and earns once under th
   const lookup = () => call("POST","/v1/admin/customer-match",staff,{email});
   assert.equal((await lookup()).body.match.uid,owner.uid);
   const details = {...require("../lib/booking-details").emptyDetails("Client Test",email),carModel:"Dacia",carType:"Standard",address:"Strada 12",county:"Iași",city:"Iași"};
-  const payload = {...input,arrival:day(210)+"T10:00",departure:day(211)+"T10:00",customerDetails:details,configRevision:(await lookup()).body.match.configRevision,linkedGuestUid:owner.uid};
+  const registration = await call("POST", "/v1/admin/customers", staff, {
+    name: "Client Test", phone: input.phone, email,
+  });
+  assert.equal(registration.status, 200, JSON.stringify(registration.body));
+  assert.equal(registration.body.customer.ownerUid, owner.uid);
+  const payload = {...input,arrival:day(210)+"T10:00",departure:day(211)+"T10:00",customerDetails:details,customerId:registration.body.customer.id};
   const create = (body, idem=key()) => call("POST","/v1/admin/bookings",staff,body,idem);
   await db.doc("publicConfig/booking").update({loyaltyVersion:2, loyaltyEnabled:true,reservationsPerFreeDay:1,capacity:100});
-  assert.equal((await create({...payload,linkedGuestUid:other.uid})).status,409);
+  assert.equal((await create({...payload,ownerUid:other.uid})).status,400);
+  assert.equal((await create({...payload,customerDetails:{...details,email:"other-commerce@example.com"}})).status,409);
   const idem=key();
   const [first,retry]=await Promise.all([create(payload,idem),create(payload,idem)]);
   assert.equal(first.status,200,JSON.stringify(first.body));assert.deepEqual(retry.body,first.body);
@@ -1135,9 +1164,9 @@ test("admin can confirm a stay that fills every day, guests cannot", async () =>
   await settings.update({ capacity: 20, requestsEnabled: true });
   const stay = { ...input, arrival: day(500) + "T10:00", departure: day(502) + "T10:00" };
   const open = { ...input, arrival: day(510) + "T10:00", departure: day(511) + "T10:00", licensePlate: "IS 03 OVR" };
-  const first = await call("POST", "/v1/admin/bookings", staff, { ...stay, licensePlate: "IS 01 OVR" });
+  const first = await manualBooking(staff, { ...stay, licensePlate: "IS 01 OVR" });
   assert.equal(first.status, 200, JSON.stringify(first.body));
-  const second = await call("POST", "/v1/admin/bookings", staff, { ...stay, licensePlate: "IS 02 OVR" });
+  const second = await manualBooking(staff, { ...stay, licensePlate: "IS 02 OVR" });
   assert.equal(second.status, 200, JSON.stringify(second.body));
   const quote = (await call("POST", "/v1/quotes", guest, { arrival: open.arrival, departure: open.departure, applyBenefit: false })).body.quote;
   const requested = await call("POST", "/v1/bookings/requests", guest, {
@@ -1179,6 +1208,7 @@ test("admin can confirm a stay that fills every day, guests cannot", async () =>
 test("manual bookings require an email, reuse the client and the same email claims the app profile", async () => {
   const rejected = await call("POST", "/v1/admin/bookings", staff, {
     ...input,
+    customerId: "missing",
     phone: "0700888777",
     arrival: day(240) + "T10:00",
     departure: day(241) + "T10:00",
@@ -1187,7 +1217,37 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(rejected.status, 400, JSON.stringify(rejected.body));
   const email = "operator-client@example.com";
   const details = staffDetails("Maria Popescu", email);
-  const created = await call("POST", "/v1/admin/bookings", staff, {
+  const contact = { name: "Maria Popescu", phone: "0700888777", email };
+  const lookup = (term) => call("GET", "/v1/admin/customer-lookup?search=" + encodeURIComponent(term), staff);
+  assert.equal((await lookup(email)).body.items.length, 0);
+  assert.equal((await call("POST", "/v1/admin/customers", other, contact)).status, 403);
+  const register = (body, idem) => call("POST", "/v1/admin/customers", operator, body, idem);
+  const idem = key();
+  const [first, replay, duplicate] = await Promise.all([
+    register(contact, idem),
+    register(contact, idem),
+    register({ ...contact, email: email.toUpperCase() }),
+  ]);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(replay, first);
+  assert.equal(duplicate.body.customer.id, first.body.customer.id);
+  assert.notEqual(duplicate.body.created, first.body.created);
+  const customerId = first.body.customer.id;
+  const db = getFirestore();
+  const customerDoc = await db.doc(`customers/${customerId}`).get();
+  assert.equal(customerDoc.get("reservationCount"), 0);
+  assert.equal(customerDoc.get("ownerUid"), null);
+  assert.equal(customerDoc.get("customerDetails"), undefined);
+  assert.equal((await db.collection("customers").where("email", "==", email).get()).size, 1);
+  assert.equal((await db.collection("bookings").where("customerId", "==", customerId).get()).size, 0);
+  for (const term of [contact.name, contact.phone, email])
+    assert.ok((await lookup(term)).body.items.some((item) => item.id === customerId));
+
+  const valid = { ...input, customerDetails: details };
+  assert.equal((await call("POST", "/v1/admin/bookings", staff, valid)).status, 400);
+  assert.equal((await call("POST", "/v1/admin/bookings", staff, { ...valid, customerId: "missing" })).status, 404);
+  const created = await manualBooking(staff, {
+    customerId,
     ...input,
     name: "Maria Popescu",
     phone: "0700888777",
@@ -1199,8 +1259,9 @@ test("manual bookings require an email, reuse the client and the same email clai
   assert.equal(created.status, 200, JSON.stringify(created.body));
   assert.equal(created.body.loyalty.email, email);
   assert.equal(created.body.booking.ownerUid, null);
-  const again = await call("POST", "/v1/admin/bookings", staff, {
+  const again = await manualBooking(staff, {
     ...input,
+    customerId,
     name: "Maria Popescu",
     phone: "0700888666",
     licensePlate: "IS 45 MAR",
@@ -1234,6 +1295,11 @@ test("manual bookings require an email, reuse the client and the same email clai
   const mine = await call("GET", "/v1/bookings?tab=upcoming", owner);
   assert.equal(mine.status, 200, JSON.stringify(mine.body));
   assert.ok(mine.body.items.some((item) => item.id === again.body.booking.id));
+  assert.equal((await call("GET", "/v1/bookings/" + again.body.booking.id, other)).status, 404);
+  const registeredAgain = await register(contact);
+  assert.equal(registeredAgain.body.customer.id, customerId);
+  assert.equal(registeredAgain.body.customer.ownerUid, owner.uid);
+  assert.equal(registeredAgain.body.created, false);
   const quote = (
     await call("POST", "/v1/quotes", owner, {
       arrival: day(246) + "T10:00",
