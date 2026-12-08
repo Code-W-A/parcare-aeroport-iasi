@@ -187,3 +187,15 @@ export type AuditRecord = {
   reason: string;
   createdAt: string;
 };
+
+export type MobileUpdateRule = {
+  enabled: boolean;
+  minimumBuild: string;
+  storeUrl: string;
+};
+
+export type MobileUpdatePolicy = {
+  revision: number;
+  ios: MobileUpdateRule;
+  android: MobileUpdateRule;
+};

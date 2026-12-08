@@ -38,6 +38,7 @@ import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
 import { ParkingOccupancy } from "./parking-occupancy";
 import { useConfirmation } from "./confirmation";
+import { MobileUpdateSettings } from "./mobile-update-settings";
 import { DeleteRecord } from "./delete-record";
 function adminNumberInput(
   value: number | undefined,
@@ -2036,7 +2037,19 @@ function settingsBody(values: BookingConfig) {
     body.reservationsPerFreeDay = values.reservationsPerFreeDay;
   return body;
 }
-function Settings({ onSaved }: { onSaved: () => void }) {
+function Settings(props: { onSaved: () => void }) {
+  const [mobile, setMobile] = useState(false);
+  return (
+    <>
+      <div className="segmented settings-tabs" role="group" aria-label="Categorii de setări">
+        <button type="button" aria-pressed={!mobile} onClick={() => setMobile(false)}>Tarife și fidelizare</button>
+        <button type="button" aria-pressed={mobile} onClick={() => setMobile(true)}>Actualizare aplicație</button>
+      </div>
+      {mobile ? <MobileUpdateSettings /> : <BookingSettings {...props} />}
+    </>
+  );
+}
+function BookingSettings({ onSaved }: { onSaved: () => void }) {
   const confirmAction = useConfirmation();
   const resource = useAdminResource<{ config: BookingConfig }>(
       "/config",

@@ -1,3 +1,4 @@
+import { getMobileUpdate, mobileUpdateInput, saveMobileUpdate } from "../mobile-update";
 import { matchingGuest } from "../email-verification";
 import express from "express";
 import { zeroFreeDays } from "./free-days";
@@ -91,6 +92,22 @@ export function commerceRouter() {
       res.json(await previewCustomerDeletion(id(req.params.id)));
     }),
   );
+  router.get("/mobile-update", route(async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({ policy: await getMobileUpdate() });
+  }));
+  router.put("/admin/mobile-update", route(async (req, res) => {
+    const staff = await staffSession(req);
+    if (staff.role !== "admin")
+      throw new ApiError(403, "FORBIDDEN", "Doar administratorul poate modifica politica de actualizare.");
+    const result = mobileUpdateInput.safeParse(req.body);
+    if (!result.success) {
+      const issue = result.error.issues[0];
+      const platform = issue.path[0] === "ios" ? "iOS: " : issue.path[0] === "android" ? "Android: " : "";
+      throw new ApiError(400, "VALIDATION_ERROR", platform + (issue.code === "custom" ? issue.message : "Datele de actualizare nu sunt valide."));
+    }
+    res.json({ policy: await saveMobileUpdate(result.data, staff.uid) });
+  }));
   router.get(
     "/config",
     route(async (_req, res) => res.json({ config: await getConfig() })),

@@ -1555,3 +1555,36 @@ test("administrator can permanently delete a booking and resume a mobile custome
   assert.equal((await db.collection("emailIdentities").where("uid", "==", linked.uid).get()).empty, true);
   await assert.rejects(getAuth().getUser(linked.uid), { code: "auth/user-not-found" });
 });
+
+test("mobile update policy is public, audited, and editable only by administrators", async () => {
+  const path = "/v1/mobile-update";
+  const adminPath = "/v1/admin/mobile-update";
+  const defaults = (await call("GET", path)).body.policy;
+  assert.equal(defaults.revision, 0);
+  assert.equal(defaults.ios.enabled, false);
+  assert.equal(defaults.android.enabled, false);
+
+  const update = {
+    ...defaults,
+    ios: { enabled: true, minimumBuild: "12.3", storeUrl: "https://apps.apple.com/ro/app/parcare/id123456789" },
+  };
+  assert.equal((await call("PUT", adminPath, null, update)).status, 401);
+  assert.equal((await call("PUT", adminPath, operator, update)).status, 403);
+  for (const ios of [
+    { ...update.ios, minimumBuild: "" },
+    { ...update.ios, storeUrl: "https://apps.apple.com.example.org/app/id123456789" },
+  ]) assert.equal((await call("PUT", adminPath, staff, { ...update, ios })).status, 400);
+  const android = { enabled: true, minimumBuild: "20", storeUrl: "https://play.google.com/store/apps/details?id=another.app" };
+  assert.equal((await call("PUT", adminPath, staff, { ...update, android })).status, 400);
+
+  const saved = await call("PUT", adminPath, staff, update);
+  assert.equal(saved.status, 200);
+  assert.deepEqual((await call("GET", path)).body.policy, { ...update, revision: 1 });
+  assert.equal((await call("PUT", adminPath, staff, update)).status, 409);
+  const off = { ...saved.body.policy, ios: { ...update.ios, enabled: false } };
+  assert.equal((await call("PUT", adminPath, staff, off)).status, 200);
+  assert.deepEqual((await call("GET", path)).body.policy, { ...off, revision: 2 });
+  const audit = await getFirestore().collection("configurationAudit").where("action", "==", "mobile-update").get();
+  assert.equal(audit.size, 2);
+  assert.ok(audit.docs.every(doc => doc.get("actorUid") === staff.uid));
+});

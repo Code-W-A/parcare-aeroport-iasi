@@ -96,10 +96,13 @@ td.booking-action { background: var(--surface); }
 .booking-action .button { min-height: 34px; padding: 5px 9px; }
 .delete-icon { min-width: 36px; min-height: 36px; padding: 7px; }
 .history-booking-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.movement-row.with-delete { grid-template-columns: minmax(0, 1fr) auto auto; }
+.movement-row.with-delete { grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; padding-right: 16px; }
 .customer-row.with-delete { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto; }
 @media (max-width: 600px) {
   .movement-row.with-delete, .customer-row.with-delete { grid-template-columns: minmax(0, 1fr) auto; }
+  .movement-row.with-delete { padding: 0 16px 12px; }
+  .movement-row.with-delete .time-row { grid-column: 1 / -1; padding-left: 0; padding-right: 0; }
+  .movement-row.with-delete > .button.secondary { justify-self: end; }
 }
 .text-button { color: var(--navy); background: transparent; border: 0; padding: 0; font-weight: 700; text-align: left; }
 .text-button:hover { text-decoration: underline; }
@@ -391,3 +394,7 @@ input[aria-invalid="true"] { border-color: #a02636; }
 .customer-validation-toast button { border: 0; background: transparent; color: inherit; font-size: 20px; cursor: pointer; }
 .customer-picker-form :is(input, select)[aria-invalid="true"] { border-color: #c52b40; box-shadow: 0 0 0 1px #c52b40; background: #fff7f7; }
 @media (max-width: 560px) { .booking-create-summary { grid-template-columns: 1fr; } }
+
+.settings-tabs { margin-bottom: 12px; }
+.mobile-update-platform { border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.mobile-update-platform legend { padding-inline: 8px; font-weight: 650; }
