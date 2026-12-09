@@ -47,7 +47,7 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const blocked = preview?.blockedBookings || (preview?.booking?.paymentNeedsReview ? [preview.booking] : []);
+  const paymentWarnings = preview?.blockedBookings || (preview?.booking?.paymentNeedsReview ? [preview.booking] : []);
   useEffect(() => {
     let active = true;
     setBusy(true);
@@ -90,23 +90,23 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
               : preview.bookingCount ? ` Se șterg și cele ${preview.bookingCount} de rezervări asociate.` : ""}
             {preview.customer.hasMobileAccount && " Se șterge și contul din aplicația mobilă."}</p>
         )}
-        {blocked.length > 0 && (
-          <div className="error" role="alert">
-            Verifică plata online pentru aceste rezervări înainte de ștergere.
-            <ul>{blocked.map((booking) => <li key={booking.code}>{booking.code} · {booking.licensePlate}</li>)}</ul>
+        {preview && <p>Datele șterse se păstrează într-un backup, de unde pot fi restaurate.</p>}
+        {paymentWarnings.length > 0 && (
+          <div className="warning" role="status">
+            Aceste rezervări au plată online. Ștergerea nu rambursează plata în Stripe.
+            <ul>{paymentWarnings.map((booking) => <li key={booking.code}>{booking.code} · {booking.licensePlate}</li>)}</ul>
           </div>
         )}
         {error && <p className="error" role="alert">{error} Poți încerca din nou apăsând „Șterge”.</p>}
         <div className="actions">
           <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>Anulează</button>
-          <button type="button" className="button danger" disabled={busy || (!preview && !error) || blocked.length > 0}
+          <button type="button" className="button danger" disabled={busy || (!preview && !error)}
             onClick={() => void run(async () => {
               if (!preview) {
                 setPreview(await staffRequest<Preview>(path + "/deletion-preview"));
                 return;
               }
               const current = preview;
-              if ((current.blockedBookings?.length || 0) > 0 || current.booking?.paymentNeedsReview) return;
               let result = { done: false };
               while (!result.done) {
                 // Older backend deployments still require this field.

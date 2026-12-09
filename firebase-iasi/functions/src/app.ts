@@ -10,6 +10,7 @@ import { customerDetailsSchema } from "./commerce/domain";
 import { handleStripeWebhook } from "./commerce/online-payment";
 import { paymentsConfigured } from "./commerce/stripe-client";
 import { commerceRouter } from "./commerce/router";
+import { deleteOwnAccount } from "./account-deletion";
 
 const email = z.string().trim().toLowerCase().email().max(254);
 const phone = z
@@ -374,6 +375,14 @@ export function createApp() {
         profile: profileDto(opened.uid, opened.data),
         sessionToken,
       });
+    }),
+  );
+  app.post(
+    "/v1/me/delete",
+    route(async (req, res) => {
+      const token = await assertGuest(req);
+      z.object({ confirmation: z.literal("STERGE") }).strict().parse(req.body);
+      res.json(await deleteOwnAccount(token.uid));
     }),
   );
   app.get(

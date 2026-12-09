@@ -109,6 +109,7 @@ td.booking-action { background: var(--surface); }
 .empty { padding: 16px; color: var(--muted); }
 .notice { padding: 12px 14px; border-radius: 8px; background: #edf1ff; color: #273970; }
 .error { color: #a02636; }
+.warning { color: #8a5a00; }
 dialog { color: var(--ink); border: 1px solid var(--line); border-radius: 14px; width: min(620px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; box-shadow: 0 16px 60px #10172d40; }
 dialog::backdrop { background: #17203980; }
 .dialog-head { display: flex; justify-content: space-between; align-items: start; border-bottom: 1px solid var(--line); padding: 17px 20px; }

@@ -88,6 +88,29 @@ test('profile edit rejects stale revisions and attempts to change ownership', as
   assert.equal((await request('PATCH','/v1/me',guest,{name:'Stale',expectedRevision:1})).status,409);
   assert.equal((await request('PATCH','/v1/me',guest,{uid:bob.uid,expectedRevision:2})).status,400);
 });
+test('guest can delete their own account; bookings are kept but detached', async () => {
+  const opened = await request('POST','/v1/guest/session',null,{email:'delete-me@example.com',phone:contact.phone});
+  const me = {guest:true, token:opened.body.sessionToken, uid:opened.body.profile.uid};
+  const db = getFirestore();
+  await db.doc(`users/${me.uid}/meta/loyalty`).set({points:10});
+  await db.doc(`customers/guest_${me.uid}`).set({ownerUid:me.uid,email:'delete-me@example.com',profile:{cars:[]}});
+  await db.doc('bookings/delete-me-booking').set({ownerUid:me.uid,customerId:`guest_${me.uid}`});
+  assert.equal((await request('POST','/v1/me/delete',me,{})).status,400);
+  assert.equal((await request('POST','/v1/me/delete',null,{confirmation:'STERGE'})).status,401);
+  const deleted = await request('POST','/v1/me/delete',me,{confirmation:'STERGE'});
+  assert.equal(deleted.status,200); assert.equal(deleted.body.deleted,true);
+  assert.equal((await request('GET','/v1/me',me)).status,401);
+  assert.equal((await db.doc(`users/${me.uid}`).get()).exists,false);
+  assert.equal((await db.doc(`users/${me.uid}/meta/loyalty`).get()).exists,false);
+  assert.equal((await db.collection('guestSessions').where('uid','==',me.uid).get()).size,0);
+  assert.equal((await db.collection('emailIdentities').where('uid','==',me.uid).get()).size,0);
+  const booking = await db.doc('bookings/delete-me-booking').get();
+  assert.equal(booking.exists,true); assert.equal(booking.get('ownerUid'),null);
+  const customer = await db.doc(`customers/guest_${me.uid}`).get();
+  assert.equal(customer.get('ownerUid'),null); assert.equal(customer.get('profile'),undefined);
+  const again = await request('POST','/v1/guest/session',null,{email:'delete-me@example.com',phone:contact.phone});
+  assert.equal(again.status,200); assert.notEqual(again.body.profile.uid,me.uid);
+});
 test('staff requires both claim and active access; disabling access works with an existing token', async () => {
   assert.equal((await request('GET','/v1/staff/session',alice)).status,403);
   const staff = await identity('operator-stage-one@example.com');

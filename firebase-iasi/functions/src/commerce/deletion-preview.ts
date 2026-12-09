@@ -1,5 +1,8 @@
 import { getAuth } from "firebase-admin/auth";
-import { FieldValue, Timestamp, getFirestore, type DocumentSnapshot, type Transaction } from "firebase-admin/firestore";
+import {
+  FieldValue, Timestamp, getFirestore,
+  type DocumentReference, type DocumentSnapshot, type Transaction,
+} from "firebase-admin/firestore";
 import { ApiError } from "../access";
 import type { LoyaltyRecord } from "../contracts";
 import { hash } from "./domain";
@@ -9,9 +12,39 @@ import { assertNotDeleting, customerWrite, projection } from "./service";
 const db = getFirestore;
 const missing = () => new ApiError(404, "NOT_FOUND", "Înregistrarea nu există.");
 const changed = () => new ApiError(409, "CONFLICT", "Datele s-au schimbat. Verifică din nou ce va fi șters.");
-const paymentBlocked = () => new ApiError(409, "CONFLICT", "Verifică plata online înainte de ștergere.");
 const operation = (kind: "booking" | "customer", id: string) => db().doc(`deletions/${kind}_${id}`);
 const bookingsOf = (id: string) => db().collection("bookings").where("customerId", "==", id);
+
+// Everything removed here is first copied under deletedRecords/{kind}_{id}: a header document plus one
+// document per deleted original in `docs` ({ path, data }), so nothing exceeds the 1 MiB limit and a
+// restore can replay every path. Writes are idempotent (set), so resumed deletions never duplicate.
+type Kind = "booking" | "customer";
+type Writer = { set(ref: DocumentReference, data: object, options?: { merge: boolean }): unknown };
+const archiveHeader = (kind: Kind, id: string) => db().doc(`deletedRecords/${kind}_${id}`);
+
+function archiveStart(write: Writer, kind: Kind, id: string, extra: object = {}) {
+  write.set(archiveHeader(kind, id), { kind, originalId: id, status: "archiving", startedAt: Timestamp.now(), ...extra }, { merge: true });
+}
+
+function archiveDoc(write: Writer, kind: Kind, id: string, doc: DocumentSnapshot) {
+  if (!doc.exists) return;
+  write.set(archiveHeader(kind, id).collection("docs").doc(hash(doc.ref.path)), { path: doc.ref.path, data: doc.data()! });
+}
+
+async function archiveTree(kind: Kind, id: string, ref: DocumentReference) {
+  for (const collection of await ref.listCollections()) {
+    let last: DocumentSnapshot | undefined;
+    for (;;) {
+      const page = await (last ? collection.orderBy("__name__").startAfter(last) : collection.orderBy("__name__")).limit(200).get();
+      if (page.empty) break;
+      const batch = db().batch();
+      for (const doc of page.docs) archiveDoc(batch, kind, id, doc);
+      await batch.commit();
+      last = page.docs[page.docs.length - 1];
+      for (const doc of page.docs) await archiveTree(kind, id, doc.ref);
+    }
+  }
+}
 
 function bookingSummary(booking: DocumentSnapshot) {
   const data = booking.data()!;
@@ -118,6 +151,7 @@ async function scrubCommands(field: string, id: string) {
 }
 
 async function cleanupBooking(id: string, customerId: string) {
+  await archiveTree("booking", id, db().doc(`bookings/${id}`));
   const notifications = await db().collectionGroup("notifications").where("bookingId", "==", id).get();
   for (const notification of notifications.docs) {
     const user = notification.ref.parent.parent!;
@@ -126,6 +160,7 @@ async function cleanupBooking(id: string, customerId: string) {
       const meta = user.collection("meta").doc("notifications");
       const [current, inbox] = await tx.getAll(notification.ref, meta);
       if (!current.exists) return;
+      archiveDoc(tx, "booking", id, current);
       if (inbox.exists && !current.get("readAt") && current.get("sequence") > (inbox.get("readThrough") || 0))
         tx.update(meta, { unread: Math.max(0, (inbox.get("unread") || 0) - 1) });
       tx.delete(notification.ref);
@@ -136,11 +171,15 @@ async function cleanupBooking(id: string, customerId: string) {
     const ledger = await ledgerQuery.get();
     if (ledger.empty) break;
     const batch = db().batch();
-    for (const entry of ledger.docs) batch.delete(entry.ref);
+    for (const entry of ledger.docs) {
+      archiveDoc(batch, "booking", id, entry);
+      batch.delete(entry.ref);
+    }
     await batch.commit();
   }
   await db().recursiveDelete(db().doc(`bookings/${id}`));
   await scrubCommands("booking.id", id);
+  await archiveHeader("booking", id).set({ status: "archived", completedAt: Timestamp.now() }, { merge: true });
 }
 
 export async function deleteBooking(id: string, token: string, cascadeCustomer?: string) {
@@ -155,12 +194,13 @@ export async function deleteBooking(id: string, token: string, cascadeCustomer?:
     if (!booking.exists) throw missing();
     const customerId = booking.get("customerId") as string;
     if (cascadeCustomer ? cascadeCustomer !== customerId : version(booking) !== token) throw changed();
-    if (bookingSummary(booking).paymentNeedsReview) throw paymentBlocked();
     const [customer, config] = await tx.getAll(db().doc(`customers/${customerId}`), db().doc("publicConfig/booking"));
     if (!cascadeCustomer) {
       assertNotDeleting(customer);
       correctLoyalty(tx, customer, booking, config.get("benefitThreshold") || 100);
     }
+    archiveStart(tx, "booking", id, { customerId, customerDeletionId: cascadeCustomer ?? null, summary: bookingSummary(booking) });
+    archiveDoc(tx, "booking", id, booking);
     projection(tx, id, booking.data()!, null);
     for (const kind of ["arrival", "departure"] as const) {
       const jobId = `${id}_${kind}`;
@@ -188,9 +228,11 @@ export async function deleteCustomer(id: string, token: string) {
       if (saved.get("token") !== token) throw changed();
       return { done: Boolean(saved.get("completedAt")), uid: saved.get("uid") as string | null };
     }
-    const { customer, uid, owner, bookings, token: current } = await customerSnapshot(tx, id);
+    const { customer, uid, owner, token: current } = await customerSnapshot(tx, id);
     if (current !== token) throw changed();
-    if (bookings.some((booking) => bookingSummary(booking).paymentNeedsReview)) throw paymentBlocked();
+    archiveStart(tx, "customer", id, { uid });
+    archiveDoc(tx, "customer", id, customer);
+    if (owner?.exists) archiveDoc(tx, "customer", id, owner);
     tx.update(customer.ref, { deletionInProgress: true });
     if (owner?.exists) tx.update(owner.ref, { deletionInProgress: true });
     tx.create(job, { token, uid, pending: true, targetCustomer: id });
@@ -206,8 +248,21 @@ export async function deleteCustomer(id: string, token: string) {
 
   const customer = db().doc(`customers/${id}`);
   const user = state.uid ? db().doc(`users/${state.uid}`) : null;
+  for (const ref of [customer, ...(user ? [user] : [])]) await archiveTree("customer", id, ref);
   if (state.uid) {
     try {
+      const account = await getAuth().getUser(state.uid).catch((error: { code?: string }) => {
+        if (error.code === "auth/user-not-found") return null;
+        throw error;
+      });
+      // Credentials are never copied; a restore recreates the account from this metadata only.
+      if (account) await archiveHeader("customer", id).set({
+        auth: {
+          uid: account.uid, email: account.email ?? null, displayName: account.displayName ?? null,
+          phoneNumber: account.phoneNumber ?? null, disabled: account.disabled,
+          providers: account.providerData.map((provider) => provider.providerId),
+        },
+      }, { merge: true });
       await getAuth().deleteUser(state.uid);
     } catch (error) {
       if ((error as { code?: string }).code !== "auth/user-not-found") throw error;
@@ -232,10 +287,14 @@ export async function deleteCustomer(id: string, token: string) {
         tx.get(db().collection("emailIdentities").where("uid", "==", user.id)),
         tx.get(db().collection("guestSessions").where("uid", "==", user.id)),
       ]);
-      for (const doc of [...identities.docs, ...sessions.docs]) tx.delete(doc.ref);
+      for (const doc of [...identities.docs, ...sessions.docs]) {
+        archiveDoc(tx, "customer", id, doc);
+        tx.delete(doc.ref);
+      }
       tx.delete(user);
     }
     tx.delete(customer);
+    tx.set(archiveHeader("customer", id), { status: "archived", completedAt: Timestamp.now() }, { merge: true });
     tx.update(job, { completedAt: Timestamp.now(), uid: FieldValue.delete(), targetCustomer: FieldValue.delete(), pending: false });
     return { done: true };
   });
