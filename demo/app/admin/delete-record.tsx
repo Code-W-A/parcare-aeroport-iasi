@@ -90,16 +90,16 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
               : preview.bookingCount ? ` Se șterg și cele ${preview.bookingCount} de rezervări asociate.` : ""}
             {preview.customer.hasMobileAccount && " Se șterge și contul din aplicația mobilă."}</p>
         )}
-        {preview && <p>Datele șterse se păstrează într-un backup, de unde pot fi restaurate.</p>}
         {paymentWarnings.length > 0 && (
           <div className="warning" role="status">
-            Aceste rezervări au plată online. Ștergerea nu rambursează plata în Stripe.
+            {paymentWarnings.length === 1 ? "Această rezervare are o plată online în Stripe." : "Aceste rezervări au plată online în Stripe."}
+            {" "}Ștergerea nu presupune rambursare. Dorești să ștergi?
             <ul>{paymentWarnings.map((booking) => <li key={booking.code}>{booking.code} · {booking.licensePlate}</li>)}</ul>
           </div>
         )}
         {error && <p className="error" role="alert">{error} Poți încerca din nou apăsând „Șterge”.</p>}
         <div className="actions">
-          <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>Anulează</button>
+          <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>{paymentWarnings.length > 0 ? "Nu" : "Anulează"}</button>
           <button type="button" className="button danger" disabled={busy || (!preview && !error)}
             onClick={() => void run(async () => {
               if (!preview) {
@@ -116,7 +116,7 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
                 });
               }
               onDeleted();
-            })}>{busy ? "Se procesează…" : "Șterge"}</button>
+            })}>{busy ? "Se procesează…" : paymentWarnings.length > 0 ? "Da" : "Șterge"}</button>
         </div>
       </div>
     </dialog>

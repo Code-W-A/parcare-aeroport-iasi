@@ -1522,13 +1522,6 @@ test("administrator can permanently delete a booking and resume a mobile custome
     client.collection("loyaltyLedger").doc("test"), db.doc(`users/${staff.uid}/notifications/delete-test`)])
     assert.equal((await ref.get()).exists, false, ref.path);
   assert.equal((await db.doc("idempotency/delete-test").get()).get("result"), undefined);
-  const backup = db.doc("deletedRecords/booking_delete-parked");
-  assert.equal((await backup.get()).get("status"), "archived");
-  const saved = Object.fromEntries((await backup.collection("docs").get()).docs.map((doc) => [doc.get("path"), doc.get("data")]));
-  assert.equal(saved["bookings/delete-parked"].code, "TEST-PARKED");
-  assert.equal(saved["bookings/delete-parked/audit/1"].action, "arrive");
-  assert.equal(saved[`customers/${cid}/loyaltyLedger/test`].bookingId, "delete-parked");
-  assert.equal(saved[`users/${staff.uid}/notifications/delete-test`].sequence, 999);
 
   const cascade = "/v1/admin/customers/" + cid;
   const paid = db.doc("bookings/delete-online");
@@ -1560,16 +1553,6 @@ test("administrator can permanently delete a booking and resume a mobile custome
   assert.equal((await db.collection("guestSessions").where("uid", "==", linked.uid).get()).empty, true);
   assert.equal((await db.collection("emailIdentities").where("uid", "==", linked.uid).get()).empty, true);
   await assert.rejects(getAuth().getUser(linked.uid), { code: "auth/user-not-found" });
-  const paidBackup = await db.doc("deletedRecords/booking_delete-online").get();
-  assert.equal(paidBackup.get("status"), "archived");
-  assert.equal(paidBackup.get("customerDeletionId"), cid);
-  assert.equal((await paidBackup.ref.collection("docs").get()).docs[0].get("data").paymentStatus, "paid_online");
-  const customerBackup = db.doc(`deletedRecords/customer_${cid}`);
-  assert.equal((await customerBackup.get()).get("status"), "archived");
-  assert.equal((await customerBackup.get()).get("auth.uid"), linked.uid);
-  const customerPaths = (await customerBackup.collection("docs").get()).docs.map((doc) => doc.get("path"));
-  assert.ok(customerPaths.includes(`customers/${cid}`));
-  assert.ok(customerPaths.includes(`users/${linked.uid}`));
 });
 
 test("mobile update policy is public, audited, and editable only by administrators", async () => {
