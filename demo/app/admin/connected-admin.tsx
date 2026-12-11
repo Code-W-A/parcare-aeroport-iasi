@@ -1731,7 +1731,7 @@ function BookingEditor({
                   ] : []),
                   ...(current.customerDetails?.postalCode ? [["Cod poștal", current.customerDetails.postalCode]] : []),
                 ]} />
-                <section className="booking-info-panel">
+                <section className="booking-info-panel booking-activity">
                   <h3><Activity size={20} /> Activitate</h3>
                   <div className="booking-activity-scroll" tabIndex={0} role="region" aria-label="Istoric activitate">
                   <ol className="booking-timeline">

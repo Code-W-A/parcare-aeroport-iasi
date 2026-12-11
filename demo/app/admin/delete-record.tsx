@@ -47,7 +47,9 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const paymentWarnings = preview?.blockedBookings || (preview?.booking?.paymentNeedsReview ? [preview.booking] : []);
+  const paidOnline = Boolean(
+    preview?.booking?.paymentNeedsReview || preview?.blockedBookings?.length,
+  );
   useEffect(() => {
     let active = true;
     setBusy(true);
@@ -81,42 +83,33 @@ function DeleteDialog({ path, label, onClose, onDeleted }: {
     }}>
       <div className="dialog-head"><h2 id={heading}>Ștergere definitivă</h2></div>
       <div className="dialog-body">
-        <p>{label}</p>
+        <p>
+          Ștergi definitiv {label}?
+          {preview?.customer && (
+            preview.bookingCount === 1 ? " Se șterge și rezervarea asociată."
+              : preview.bookingCount ? ` Se șterg și cele ${preview.bookingCount} rezervări asociate.` : ""
+          )}
+          {preview?.customer?.hasMobileAccount && " Se șterge și contul din aplicația mobilă."}
+          {paidOnline && " Plata online din Stripe nu se rambursează."}
+          {preview?.resume && " Ștergerea începută se termină acum."}
+        </p>
         {!preview && busy && <p role="status">Se verifică datele…</p>}
-        {preview?.resume && <p>Ștergerea a fost deja solicitată. Poți continua operațiunea.</p>}
-        {preview?.customer && (
-          <p>Se șterge fișa clientului.
-            {preview.bookingCount === 1 ? " Se șterge și rezervarea asociată."
-              : preview.bookingCount ? ` Se șterg și cele ${preview.bookingCount} de rezervări asociate.` : ""}
-            {preview.customer.hasMobileAccount && " Se șterge și contul din aplicația mobilă."}</p>
-        )}
-        {paymentWarnings.length > 0 && (
-          <div className="warning" role="status">
-            {paymentWarnings.length === 1 ? "Această rezervare are o plată online în Stripe." : "Aceste rezervări au plată online în Stripe."}
-            {" "}Ștergerea nu presupune rambursare. Dorești să ștergi?
-            <ul>{paymentWarnings.map((booking) => <li key={booking.code}>{booking.code} · {booking.licensePlate}</li>)}</ul>
-          </div>
-        )}
-        {error && <p className="error" role="alert">{error} Poți încerca din nou apăsând „Șterge”.</p>}
+        {error && <p className="error" role="alert">{error}</p>}
         <div className="actions">
-          <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>{paymentWarnings.length > 0 ? "Nu" : "Anulează"}</button>
-          <button type="button" className="button danger" disabled={busy || (!preview && !error)}
+          <button type="button" className="button secondary" autoFocus disabled={busy} onClick={onClose}>Nu</button>
+          <button type="button" className="button danger" disabled={busy}
             onClick={() => void run(async () => {
-              if (!preview) {
-                setPreview(await staffRequest<Preview>(path + "/deletion-preview"));
-                return;
-              }
-              const current = preview;
+              const current = preview || await staffRequest<Preview>(path + "/deletion-preview");
+              setPreview(current);
               let result = { done: false };
               while (!result.done) {
-                // Older backend deployments still require this field.
                 result = await staffRequest<{ done: boolean }>(path + "/delete", "POST", {
                   token: current.token,
                   confirmation: "ȘTERGE",
                 });
               }
               onDeleted();
-            })}>{busy ? "Se procesează…" : paymentWarnings.length > 0 ? "Da" : "Șterge"}</button>
+            })}>{busy ? "Se șterge…" : "Da"}</button>
         </div>
       </div>
     </dialog>
