@@ -6,7 +6,7 @@ const { initializeApp } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore } = require('firebase-admin/firestore');
 const { initializeTestEnvironment, assertFails, assertSucceeds } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, collection, query, where, limit, getDocs } = require('firebase/firestore');
+const { doc, getDoc, setDoc, deleteDoc, collection, query, where, limit, getDocs } = require('firebase/firestore');
 const { createApp } = require('../lib/app');
 const projectId = 'demo-parcare-iasi';
 let environment, server, base, alice, bob, guest;
@@ -152,6 +152,8 @@ test('Firestore Rules: own reads only, bounded queries, no financial or role wri
   const staffDb=environment.authenticatedContext(staffId,{role:'admin'}).firestore();
   await getFirestore().doc(`staffAccess/${staffId}`).set({enabled:true,role:'admin'});
   await assertSucceeds(getDocs(query(collection(staffDb,'bookings'),limit(50))));
+  await assertSucceeds(deleteDoc(doc(staffDb,'bookings/a')));
+  await assertFails(deleteDoc(doc(own,'bookings/b')));
   await getFirestore().doc(`users/${staffId}/meta/notifications`).set({sequence:1,unread:1,readThrough:0});
   await assertSucceeds(getDoc(doc(staffDb,`users/${staffId}/meta/notifications`)));
   await getFirestore().doc(`staffAccess/${staffId}`).update({enabled:false});

@@ -13,6 +13,7 @@ service cloud.firestore {
       return owner(uid) && (request.auth.token.get('firebase', {}).get('sign_in_provider', '') == 'anonymous' || request.auth.token.get('customerSession', false) == true || staff());
     }
     function bounded(max) { return request.query.limit != null && request.query.limit <= max; }
+    function administrator() { return staff() && request.auth.token.role == 'admin'; }
     match /publicConfig/{id} { allow get: if id == 'booking'; }
     match /users/{uid} {
       allow get: if owner(uid) || staff();
@@ -24,9 +25,10 @@ service cloud.firestore {
     match /bookings/{id} {
       allow get: if staff() || (signedIn() && resource.data.ownerUid == request.auth.uid);
       allow list: if bounded(50) && (staff() || (signedIn() && resource.data.ownerUid == request.auth.uid));
-      match /audit/{event} { allow get: if staff(); allow list: if staff() && bounded(20); }
+      allow delete: if administrator();
+      match /audit/{event} { allow get: if staff(); allow list: if staff() && bounded(20); allow delete: if administrator(); }
     }
-    match /customers/{id} { allow get: if staff(); allow list: if staff() && bounded(50); }
+    match /customers/{id} { allow get: if staff(); allow list: if staff() && bounded(50); allow delete: if administrator(); }
     match /movements/{id} { allow get: if staff(); allow list: if staff() && bounded(100); }
     match /dailyStats/{id} { allow get: if staff(); }
     match /liveStats/{id} { allow get: if staff(); }
