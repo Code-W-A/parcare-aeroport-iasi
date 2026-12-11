@@ -34,8 +34,10 @@ small { display: block; }
 .sidebar nav button:hover { background: var(--canvas); }
 .sidebar nav button[aria-current] { background: var(--navy); color: white; }
 .nav-count { margin-left: auto; font-size: .75rem; font-weight: 700; border-radius: 8px; padding: 1px 6px; color: var(--navy); background: #e8edff; }
-.account { border-top: 1px solid var(--line); }
-.account .icon-button { margin-left: auto; }
+.account { border-top: 1px solid var(--line); flex-direction: column; align-items: stretch; gap: 4px; }
+.account small { color: var(--muted); overflow-wrap: anywhere; }
+.account-logout { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-weight: 600; font-size: .85rem; cursor: pointer; }
+.account-logout:hover { background: var(--canvas); color: var(--navy); }
 .avatar { border-radius: 50%; font-size: .75rem; color: var(--navy); background: #e8edff; }
 .topbar { display: flex; align-items: center; gap: 12px; background: var(--surface); border-bottom: 1px solid var(--line); height: 79px; padding: 0 clamp(16px, 4vw, 44px); }
 .topbar > span:first-of-type { display: flex; align-items: center; gap: 8px; color: var(--muted); }

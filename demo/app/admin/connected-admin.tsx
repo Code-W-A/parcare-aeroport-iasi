@@ -448,14 +448,12 @@ export function ConnectedAdmin({
             ))}
         </nav>
         <div className="account">
-          <div>
-            <strong>
-              {session.role === "admin" ? "Administrator" : "Operator"}
-            </strong>
-            <small>{session.email}</small>
-          </div>
+          <strong>
+            {session.role === "admin" ? "Administrator" : "Operator"}
+          </strong>
+          <small>{session.email}</small>
           <button
-            className="icon-button"
+            className="account-logout"
             aria-label="Deconectare"
             onClick={() =>
               void run(async () => {
@@ -464,7 +462,8 @@ export function ConnectedAdmin({
               })
             }
           >
-            <LogOut size={19} />
+            <LogOut size={16} aria-hidden="true" />
+            Deconectare
           </button>
         </div>
       </aside>
