@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { collection, deleteDoc, doc, getDocs, limit, query } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, increment, limit, query, setDoc } from "firebase/firestore";
 import { staffDb } from "../../lib/admin-live";
 import { useModal } from "./booking-dialog";
 import { Trash2 } from "lucide-react";
@@ -29,9 +29,33 @@ export function DeleteRecord({ resource, id, label, disabled, onDeleted, iconOnl
   );
 }
 
+async function releaseBookingCounters(id: string) {
+  const db = staffDb();
+  const booking = await getDoc(doc(db, "bookings", id));
+  const data = booking.data();
+  if (!data || data.bookingStatus !== "confirmed") return;
+  const days = new Map<string, { arrivals: number; departures: number }>();
+  const subtract = (day: unknown, field: "arrivals" | "departures") => {
+    if (typeof day !== "string" || !day) return;
+    const current = days.get(day) || { arrivals: 0, departures: 0 };
+    current[field] -= 1;
+    days.set(day, current);
+  };
+  subtract(data.arrivalDay, "arrivals");
+  subtract(data.departureDay, "departures");
+  await Promise.all([...days].map(([day, delta]) => setDoc(doc(db, "dailyStats", day), {
+    ...(delta.arrivals ? { arrivals: increment(delta.arrivals) } : {}),
+    ...(delta.departures ? { departures: increment(delta.departures) } : {}),
+  }, { merge: true })));
+  if (data.movementStatus === "parked")
+    await setDoc(doc(db, "liveStats", "parking"), { parked: increment(-1) }, { merge: true });
+  await Promise.all(["arrival", "departure"].map((kind) => deleteDoc(doc(db, "movements", `${id}_${kind}`))));
+}
+
 async function removeFromFirestore(resource: "bookings" | "customers", id: string) {
   const db = staffDb();
   if (resource === "bookings") {
+    await releaseBookingCounters(id).catch(() => undefined);
     for (;;) {
       const audit = await getDocs(query(collection(db, `bookings/${id}/audit`), limit(20)));
       if (audit.empty) break;

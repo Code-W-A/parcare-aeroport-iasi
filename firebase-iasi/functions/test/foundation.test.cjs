@@ -154,6 +154,9 @@ test('Firestore Rules: own reads only, bounded queries, no financial or role wri
   await assertSucceeds(getDocs(query(collection(staffDb,'bookings'),limit(50))));
   await assertSucceeds(deleteDoc(doc(staffDb,'bookings/a')));
   await assertFails(deleteDoc(doc(own,'bookings/b')));
+  await assertSucceeds(setDoc(doc(staffDb,'dailyStats/2026-12-11'),{arrivals:0},{merge:true}));
+  await assertFails(setDoc(doc(own,'dailyStats/2026-12-11'),{arrivals:9},{merge:true}));
+  await assertSucceeds(setDoc(doc(staffDb,'liveStats/parking'),{parked:0},{merge:true}));
   await getFirestore().doc(`users/${staffId}/meta/notifications`).set({sequence:1,unread:1,readThrough:0});
   await assertSucceeds(getDoc(doc(staffDb,`users/${staffId}/meta/notifications`)));
   await getFirestore().doc(`staffAccess/${staffId}`).update({enabled:false});

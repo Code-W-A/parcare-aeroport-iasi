@@ -29,9 +29,9 @@ service cloud.firestore {
       match /audit/{event} { allow get: if staff(); allow list: if staff() && bounded(20); allow delete: if administrator(); }
     }
     match /customers/{id} { allow get: if staff(); allow list: if staff() && bounded(50); allow delete: if administrator(); }
-    match /movements/{id} { allow get: if staff(); allow list: if staff() && bounded(100); }
-    match /dailyStats/{id} { allow get: if staff(); }
-    match /liveStats/{id} { allow get: if staff(); }
+    match /movements/{id} { allow get: if staff(); allow list: if staff() && bounded(100); allow delete: if administrator(); }
+    match /dailyStats/{id} { allow get: if staff(); allow create, update: if administrator(); }
+    match /liveStats/{id} { allow get: if staff(); allow create, update: if administrator(); }
     // Financial data, identity keys, jobs and every client write remain denied.
     match /{document=**} { allow read, write: if false; }
   }

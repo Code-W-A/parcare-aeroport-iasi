@@ -166,7 +166,8 @@ export function ConnectedAdmin({
     [clientQuery, setClientQuery] = useState("");
   const [clientCursor, setClientCursor] = useState(""),
     [clientPages, setClientPages] = useState<LoyaltyRecord[]>([]),
-    [clientRecord, setClientRecord] = useState<LoyaltyRecord | null>(null);
+    [clientRecord, setClientRecord] = useState<LoyaltyRecord | null>(null),
+    [addClient, setAddClient] = useState(false);
   const [customerSearch, setCustomerSearch] = useState(""),
     [customerQuery, setCustomerQuery] = useState("");
   const [customerCursor, setCustomerCursor] = useState(""),
@@ -512,6 +513,12 @@ export function ConnectedAdmin({
               >
                 <Plus size={18} />
                 Rezervare nouă
+              </button>
+            )}
+            {section === "clients" && (
+              <button className="button primary" onClick={() => setAddClient(true)}>
+                <Plus size={18} />
+                Client nou
               </button>
             )}
           </div>
@@ -1143,6 +1150,22 @@ export function ConnectedAdmin({
             void open(id);
           }}
           onBook={(record) => void bookFor(record)}
+        />
+      )}
+      {addClient && (
+        <CustomerPicker
+          mode="new"
+          onClose={() => setAddClient(false)}
+          onSelect={(record) => {
+            setAddClient(false);
+            setClientSearch("");
+            setClientQuery("");
+            setClientCursor("");
+            setClientPages([]);
+            setClientRecord(record);
+            invalidateAdmin(["/admin/customers"]);
+          }}
+          onRegister={(input) => command("/admin/customers", input)}
         />
       )}
     </div>
