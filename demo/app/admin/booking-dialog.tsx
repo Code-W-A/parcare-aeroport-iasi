@@ -23,8 +23,13 @@ export function useModal() {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const element = dialog.current
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     element?.showModal()
-    return () => element?.close()
+    element?.querySelector<HTMLElement>("[data-autofocus]")?.focus()
+    return () => {
+      element?.close()
+      if (previous?.isConnected) previous.focus()
+    }
   }, [])
   return dialog
 }

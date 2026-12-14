@@ -106,6 +106,23 @@ const label = (b: BookingRecord) =>
       ? movementLabels[b.movementStatus]
       : bookingLabels[b.bookingStatus];
 const when = (s: string | null) => (s ? s.replace("T", " · ") : "—");
+const searchHint = (raw: string) => {
+  const q = raw.trim();
+  if (!q) return "";
+  const digits = /^[\d +()-]+$/.test(q);
+  const size = digits ? q.replace(/\D/g, "").length : q.normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "").length;
+  return size < (digits ? 4 : 2) ? "Caută minimum 2 caractere sau 4 cifre pentru telefon." : "";
+};
+const savedMessages: Record<string, string> = {
+  create: "Rezervarea a fost creată.",
+  edit: "Rezervarea a fost salvată.",
+  confirm: "Rezervarea a fost confirmată.",
+  arrive: "Sosirea a fost confirmată.",
+  depart: "Plecarea a fost confirmată.",
+  "payment-at-site": "Plata a fost înregistrată.",
+  cancel: "Rezervarea a fost anulată.",
+  "reject-cancellation": "Cererea de anulare a fost respinsă.",
+};
 const queryString = (params: Record<string, string>) =>
   new URLSearchParams(Object.entries(params).filter(([, v]) => v)).toString();
 function useCommand() {
@@ -858,7 +875,7 @@ export function ConnectedAdmin({
                         <td>{m.kind === "arrival" ? "Sosire" : "Plecare"}</td>
                         <td>{when(m.scheduledLocal)}</td>
                         <td>
-                          {m.actualAt ? localTime(new Date(m.actualAt)) : "—"}
+                          {m.actualAt ? when(localTime(new Date(m.actualAt))) : "—"}
                         </td>
                         <td>
                           <button
@@ -935,7 +952,7 @@ export function ConnectedAdmin({
               ))}
               {!clientPages.length && (
                 <p className="empty">
-                  {directory.loading ? "Se încarcă…" : "Niciun client."}
+                  {directory.loading ? "Se încarcă…" : searchHint(clientQuery) || "Niciun client."}
                 </p>
               )}
               {directory.data?.nextCursor && (
@@ -1005,7 +1022,7 @@ export function ConnectedAdmin({
                 <p className="empty">
                   {customers.loading
                     ? "Se încarcă…"
-                    : freeDayProgram ? "Niciun client de afișat." : "Nu există clienți recurenți."}
+                    : searchHint(customerQuery) || (freeDayProgram ? "Niciun client de afișat." : "Nu există clienți recurenți.")}
                 </p>
               )}
               {customers.data?.nextCursor && (
@@ -1091,7 +1108,7 @@ export function ConnectedAdmin({
             setPreset(null);
             setSelection(null);
           }}
-          onSaved={(booking) => {
+          onSaved={(booking, action) => {
             setPreset(null);
             setSelection(booking);
             updateOperationalBooking(booking);
@@ -1099,7 +1116,7 @@ export function ConnectedAdmin({
             setPages((old) =>
               old.map((b) => (b.id === booking.id ? booking : b)),
             );
-            toast.show("Rezervarea a fost salvată.");
+            toast.show(savedMessages[action] || "Rezervarea a fost salvată.");
             invalidateAdmin([
               "/admin/bookings",
               "/admin/customers",
@@ -1190,7 +1207,7 @@ function BookingTable({
   return (
     <>
       <div className="table-wrap">
-        <table>
+        <table className="booking-table">
           <thead>
             <tr>
               <th>Cod / Client</th>
@@ -1211,7 +1228,7 @@ function BookingTable({
                     <small>{b.code}</small>
                   </button>
                 </td>
-                <td>
+                <td data-label="Auto / Telefon">
                   {b.licensePlate}
                   <small>{b.phone}</small>
                   <small>
@@ -1219,17 +1236,17 @@ function BookingTable({
                     {b.customerDetails?.numberOfPersons ?? "Nespecificat"}
                   </small>
                 </td>
-                <td>
+                <td data-label="Sosire / Plecare">
                   {when(b.arrival)}
                   <small>{when(b.departure)}</small>
                 </td>
-                <td>
+                <td data-label="Stare">
                   <span className="pill" data-state={label(b)}>
                     {label(b)}
                   </span>
                 </td>
-                <td>{paymentLabels[b.paymentStatus]}</td>
-                <td>{currency.format(b.pricing.totalBani / 100)}</td>
+                <td data-label="Plată">{paymentLabels[b.paymentStatus]}</td>
+                <td data-label="Total">{currency.format(b.pricing.totalBani / 100)}</td>
                 {onDelete && <td className="booking-action"><DeleteRecord resource="bookings" id={b.id}
                   label={`${b.code} · ${b.licensePlate}`} disabled={false} onDeleted={onDelete} iconOnly /></td>}
               </tr>
@@ -1253,10 +1270,12 @@ function BookingEditor({
   booking?: BookingRecord;
   preset?: LoyaltyRecord | null;
   onClose: () => void;
-  onSaved: (b: BookingRecord) => void;
+  onSaved: (b: BookingRecord, action: string) => void;
   onDeleted?: () => void;
 }) {
   const confirmAction = useConfirmation();
+  const [invalidField, setInvalidField] = useState("");
+  const errorRef = useRef<HTMLDivElement>(null);
   const dialog = useModal(),
     command = useCommand();
   const [current, setCurrent] = useState(booking),
@@ -1297,6 +1316,22 @@ function BookingEditor({
           departure: "",
         },
   );
+  const pristine = useRef(JSON.stringify(values));
+  const dirty = editing && (JSON.stringify(values) !== pristine.current || manualTotal !== "" || reason !== "");
+  async function requestClose() {
+    if (busy) return;
+    if (dirty && !(await confirmAction("Renunți la modificări?", "Modificările nesalvate din formular se pierd."))) return;
+    onClose();
+  }
+  useEffect(() => {
+    if (!error) return;
+    const field = invalidField && document.getElementById(`booking-field-${invalidField}`);
+    if (field) field.focus();
+    else {
+      errorRef.current?.scrollIntoView({ block: "nearest" });
+      errorRef.current?.focus();
+    }
+  }, [error, invalidField]);
   function pickCar(car: SavedCar) {
     setValues((old) => ({
       ...old, licensePlate: car.plate, savedCarId: car.id,
@@ -1378,8 +1413,13 @@ function BookingEditor({
     if (busy || (!current && (!selectedCustomer || loadingCustomer || !clientProfile?.complete || !values.savedCarId))) return;
     setBusy(true);
     setError("");
+    setInvalidField("");
     setOverCapacity(false);
     try {
+      if ((action === "edit" || !current) && values.arrival && values.departure && values.departure <= values.arrival) {
+        setInvalidField("departure");
+        throw new Error("Plecarea trebuie să fie după sosire.");
+      }
       if ((action === "edit" || !current) && !validPlate(values.licensePlate)) throw new Error(plateError);
       const formatted = { ...values, licensePlate: formatPlate(values.licensePlate) };
       if (!current || action === "edit") {
@@ -1442,7 +1482,10 @@ function BookingEditor({
       setCurrent(result.booking);
       setEditing(false);
       setOverCapacity(false);
-      onSaved(result.booking);
+      pristine.current = JSON.stringify(values);
+      setManualTotal("");
+      setReason("");
+      onSaved(result.booking, current ? action : "create");
       setAuditCursor("");
       invalidateAdmin(["/audit"]);
     } catch (e) {
@@ -1451,6 +1494,7 @@ function BookingEditor({
         e.status === 409 &&
         e.message.includes("Nu sunt locuri disponibile");
       setOverCapacity(capacity);
+      if (e instanceof ApiFailure && e.message.startsWith("Plecarea")) setInvalidField("departure");
       setError(
         e instanceof Error
           ? e.message
@@ -1468,7 +1512,7 @@ function BookingEditor({
       aria-labelledby="booking-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (!busy) onClose();
+        void requestClose();
       }}
     >
       <div className="dialog-head">
@@ -1502,14 +1546,14 @@ function BookingEditor({
           className="icon-button"
           aria-label="Închide"
           disabled={busy}
-          onClick={onClose}
+          onClick={() => void requestClose()}
         >
           <X />
         </button>
       </div>
       <div className="dialog-body detail-sections">
         {error && (
-          <div role="alert">
+          <div role="alert" ref={errorRef} tabIndex={-1}>
             <p className="error">{error}</p>
             {current && (
               <button
@@ -1628,6 +1672,9 @@ function BookingEditor({
                   <label key={key}>
                     {label}
                     <input
+                      id={`booking-field-${key}`}
+                      aria-invalid={invalidField === key || undefined}
+                      aria-describedby={invalidField === key ? "booking-field-error" : undefined}
                       type={type}
                       required={key !== "flight"}
                       value={values[key]}
@@ -1639,6 +1686,7 @@ function BookingEditor({
                         setValues({ ...values, [key]: key === "licensePlate" ? plateInput(e.target.value) : e.target.value })
                       }
                     />
+                    {invalidField === key && error ? <span id="booking-field-error" className="field-error">{error}</span> : null}
                   </label>
                 ))}
               </div>
@@ -1720,7 +1768,16 @@ function BookingEditor({
                 {busy ? "Se salvează…" : "Salvează"}
               </button>
               <button type="button" className="button secondary" disabled={busy}
-                onClick={() => current ? setEditing(false) : onClose()}>
+                onClick={() => void (async () => {
+                  if (dirty && !(await confirmAction("Renunți la modificări?", "Modificările nesalvate din formular se pierd."))) return;
+                  if (!current) return onClose();
+                  setValues(JSON.parse(pristine.current));
+                  setManualTotal("");
+                  setReason("");
+                  setInvalidField("");
+                  setError("");
+                  setEditing(false);
+                })()}>
                 {current ? "Înapoi la detalii" : "Renunță"}
               </button>
             </div>

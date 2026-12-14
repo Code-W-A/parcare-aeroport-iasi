@@ -85,7 +85,7 @@ export function CustomerPicker({
           <div className="customer-picker-form">
             <label>
               Caută client
-              <input autoFocus placeholder="Nume, telefon sau email" autoComplete="off" value={query} onChange={(event) => {
+              <input autoFocus data-autofocus placeholder="Nume, telefon sau email" autoComplete="off" value={query} onChange={(event) => {
                 setQuery(event.target.value);
                 setRegistered(null);
                 setFeedback("");

@@ -156,7 +156,7 @@ export function adminQuery(p: Params) {
       conditions.push(
         Filter.where("cancellationRequest.status", "==", "pending"),
       );
-    else if (["requested", "confirmed", "cancelled"].includes(status))
+    else if (["requested", "pending_payment", "confirmed", "cancelled"].includes(status))
       conditions.push(Filter.where("bookingStatus", "==", status));
     else if (["waiting", "parked", "departed"].includes(status))
       conditions.push(

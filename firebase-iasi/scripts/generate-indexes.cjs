@@ -27,6 +27,7 @@ for (const state of [
   [],
   ["bookingStatus"],
   ["bookingStatus", "movementStatus"],
+  ["cancellationRequest.status"],
 ])
   for (const payment of [[], ["paymentStatus"]])
     for (const source of [[], ["source"]])

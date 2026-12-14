@@ -98,7 +98,7 @@ export function ParkingOccupancy({
           setError("Accesul la ocuparea parcării nu mai este activ.");
           onAccessLost();
         } else {
-          setError(mode === "current" ? "Ocuparea parcării nu a putut fi actualizată." : "Forecastul nu a putut fi actualizat.");
+          setError(mode === "current" ? "Ocuparea parcării nu a putut fi actualizată." : "Prognoza nu a putut fi actualizată.");
         }
       } finally {
         pending = false;
@@ -131,7 +131,7 @@ export function ParkingOccupancy({
         </button>
         <button type="button" className={`button ${mode === "forecast" ? "primary" : "secondary"}`} aria-pressed={mode === "forecast"}
           onClick={() => { if (mode !== "forecast") { setData(null); setError(""); setDay(localTime().slice(0, 10)); setMode("forecast"); } }}>
-          Forecast
+          Prognoză
         </button>
       </div>
       {mode === "forecast" && (
