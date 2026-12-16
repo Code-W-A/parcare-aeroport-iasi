@@ -12,7 +12,7 @@ import {
   staffInputSchema,
   iso,
   localTime,
-  normalize,
+  searchTerm,
   periodSchema,
   customerProfileSchema,
   revisionSchema,
@@ -454,7 +454,7 @@ export function commerceRouter() {
     "/admin/customer-lookup",
     route(async (req, res) => {
       await staffSession(req);
-      const search = normalize(String(req.query.search || ""));
+      const search = searchTerm(String(req.query.search || ""));
       let q: FirebaseFirestore.Query = db().collection("customers");
       if (search) {
         if (search.length < 2)
@@ -488,7 +488,7 @@ export function commerceRouter() {
       await staffSession(req);
       const v2 = (await getConfig()).loyaltyVersion === 2;
       const directory = String(req.query.directory || "") === "true";
-      const search = normalize(String(req.query.search || ""));
+      const search = searchTerm(String(req.query.search || ""));
       let q: FirebaseFirestore.Query = db().collection("customers");
       if (!directory)
         q = q.where("reservationCount", ">=", v2 ? 0 : 2);

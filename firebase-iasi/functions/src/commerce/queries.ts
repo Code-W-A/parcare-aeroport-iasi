@@ -13,7 +13,7 @@ import {
   iso,
   localInstant,
   localTime,
-  normalize,
+  searchTerm,
 } from "./domain";
 import type { Page, ReportMovement } from "../contracts";
 import { getConfig, nextCalendarDay, peakDuring } from "./service";
@@ -175,7 +175,7 @@ export function adminQuery(p: Params) {
       throw new ApiError(400, "VALIDATION_ERROR", "Sursă invalidă.");
     conditions.push(Filter.where("source", "==", source));
   }
-  const search = normalize(raw);
+  const search = searchTerm(raw);
   if (search) {
     if (search.length < (/^[\d +()-]+$/.test(raw) ? 4 : 2))
       throw new ApiError(

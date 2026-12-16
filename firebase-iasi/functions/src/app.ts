@@ -108,6 +108,7 @@ const settingFieldMessage: Record<string, string> = {
   atParkingDiscountPercent: "Reducerea la parcare trebuie să fie între 0 și 100.",
   reservationsPerFreeDay: "Numărul de rezervări trebuie să fie între 1 și 100.",
   dailyRateBani: "Tariful pe zi trebuie să fie mai mare decât 0.",
+  priceTableBani: "Fiecare durată de la 1 la 30 de zile are nevoie de un preț între 0,01 și 1.000.000 lei.",
   pointsPerDay: "Punctele pe zi trebuie să fie între 0 și 10000.",
   benefitThreshold: "Pragul de puncte trebuie să fie cel puțin 1.",
   benefitPercent: "Reducerea trebuie să fie între 1 și 100.",
@@ -120,6 +121,7 @@ const settingFieldMessage: Record<string, string> = {
 type ZodIssueLike = {
   code: string;
   path: PropertyKey[];
+  message?: string;
   keys?: string[];
   errors?: ZodIssueLike[][];
 };
@@ -135,6 +137,14 @@ function validationFields(error: z.ZodError): Record<string, string> {
       }
       if (issue.code === "invalid_union" && issue.errors?.length) {
         for (const group of issue.errors) walk(group);
+      }
+      // A row of the price table reports on the table, with the row named in its message.
+      if (issue.path[0] === "priceTableBani") {
+        fields.priceTableBani ||=
+          issue.code === "custom" && issue.message
+            ? issue.message
+            : settingFieldMessage.priceTableBani;
+        continue;
       }
       const key = String(issue.path.at(-1) ?? "");
       if (!key) continue;

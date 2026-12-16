@@ -421,3 +421,13 @@ input[aria-invalid="true"] { border-color: #a02636; }
 .settings-tabs { margin-bottom: 12px; }
 .mobile-update-platform { border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
 .mobile-update-platform legend { padding-inline: 8px; font-weight: 650; }
+.tariff-form .cache-note { padding: 0; }
+.tariff-table { border: 1px solid var(--line); border-radius: 10px; }
+.tariff-table th, .tariff-table td { padding: 7px 14px; vertical-align: top; }
+.tariff-table thead th { border-top: 0; }
+.tariff-table tbody th { font-weight: 650; font-size: .89rem; }
+.tariff-table td:nth-child(n + 3) { padding-top: 15px; font-variant-numeric: tabular-nums; }
+.tariff-table input { width: 140px; min-height: 36px; text-align: right; }
+.tariff-table .field-error { display: block; max-width: 260px; margin-top: 4px; white-space: normal; }
+.tariff-longer th, .tariff-longer td { background: #f8faff; color: var(--muted); }
+.tariff-longer td:nth-child(2) { padding-top: 15px; }

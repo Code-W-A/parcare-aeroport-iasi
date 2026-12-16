@@ -33,12 +33,13 @@ import type {
   ReportMovement,
   StaffSession,
 } from "../../lib/foundation-contracts";
-import { currency, localTime, shiftDay } from "./data";
+import { currency, localTime, searchHint, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
 import { ParkingOccupancy } from "./parking-occupancy";
 import { useConfirmation } from "./confirmation";
 import { MobileUpdateSettings } from "./mobile-update-settings";
+import { TariffSettings } from "./tariff-settings";
 import { DeleteRecord } from "./delete-record";
 function adminNumberInput(
   value: number | undefined,
@@ -106,13 +107,7 @@ const label = (b: BookingRecord) =>
       ? movementLabels[b.movementStatus]
       : bookingLabels[b.bookingStatus];
 const when = (s: string | null) => (s ? s.replace("T", " · ") : "—");
-const searchHint = (raw: string) => {
-  const q = raw.trim();
-  if (!q) return "";
-  const digits = /^[\d +()-]+$/.test(q);
-  const size = digits ? q.replace(/\D/g, "").length : q.normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "").length;
-  return size < (digits ? 4 : 2) ? "Caută minimum 2 caractere sau 4 cifre pentru telefon." : "";
-};
+const confirmedCount = (n: number) => (n === 1 ? "1 rezervare confirmată" : `${n} rezervări confirmate`);
 const savedMessages: Record<string, string> = {
   create: "Rezervarea a fost creată.",
   edit: "Rezervarea a fost salvată.",
@@ -259,7 +254,7 @@ export function ConnectedAdmin({
     return () => clearTimeout(t);
   }, [clientQuery, clientSearch]);
   const directory = useAdminResource<Page<LoyaltyRecord>>(
-    section === "clients"
+    section === "clients" && !searchHint(clientQuery)
       ? `/admin/customers?directory=true&search=${encodeURIComponent(clientQuery)}&cursor=${encodeURIComponent(clientCursor)}`
       : null,
   );
@@ -281,7 +276,7 @@ export function ConnectedAdmin({
     return () => clearTimeout(t);
   }, [customerQuery, customerSearch]);
   const customers = useAdminResource<Page<LoyaltyRecord>>(
-    section === "loyalty"
+    section === "loyalty" && !searchHint(customerQuery)
       ? `/admin/customers?search=${encodeURIComponent(customerQuery)}&cursor=${encodeURIComponent(customerCursor)}`
       : null,
   );
@@ -934,7 +929,7 @@ export function ConnectedAdmin({
                   <button className="text-button" onClick={() => setClientRecord(c)}>
                     <strong>{c.name || "Client fără nume"}</strong>
                     <small>
-                      {c.email || "—"} · {c.phone} · {c.reservationCount} rezervări
+                      {c.email || "—"} · {c.phone} · {confirmedCount(c.reservationCount)}
                     </small>
                   </button>
                   <span>
@@ -952,7 +947,7 @@ export function ConnectedAdmin({
               ))}
               {!clientPages.length && (
                 <p className="empty">
-                  {directory.loading ? "Se încarcă…" : searchHint(clientQuery) || "Niciun client."}
+                  {searchHint(clientQuery) || (directory.loading ? "Se încarcă…" : "Niciun client.")}
                 </p>
               )}
               {directory.data?.nextCursor && (
@@ -999,7 +994,7 @@ export function ConnectedAdmin({
                   <button className="text-button" onClick={() => setCustomer(c)}>
                     <strong>{c.name}</strong>
                     <small>
-                      {c.phone} · {c.reservationCount} rezervări
+                      {c.phone} · {confirmedCount(c.reservationCount)}
                     </small>
                   </button>
                   <span>
@@ -1020,9 +1015,9 @@ export function ConnectedAdmin({
               ))}
               {!customerPages.length && (
                 <p className="empty">
-                  {customers.loading
+                  {searchHint(customerQuery) || (customers.loading
                     ? "Se încarcă…"
-                    : searchHint(customerQuery) || (freeDayProgram ? "Niciun client de afișat." : "Nu există clienți recurenți.")}
+                    : freeDayProgram ? "Niciun client de afișat." : "Nu există clienți recurenți.")}
                 </p>
               )}
               {customers.data?.nextCursor && (
@@ -2043,18 +2038,6 @@ function settingsProblems(
     if (capacityRequired) problems.capacity = "Completează numărul de locuri.";
   } else if (!wholeNumber(values.capacity, 1, 100000))
     problems.capacity = "Numărul de locuri trebuie să fie între 1 și 100000.";
-  if (!wholeNumber(values.onlineDiscountPercent, 0, 100))
-    problems.onlineDiscountPercent =
-      values.onlineDiscountPercent === undefined
-        ? "Completează reducerea online."
-        : "Reducerea online trebuie să fie între 0 și 100.";
-  if (!wholeNumber(values.atParkingDiscountPercent, 0, 100))
-    problems.atParkingDiscountPercent =
-      values.atParkingDiscountPercent === undefined
-        ? "Completează reducerea la parcare."
-        : "Reducerea la parcare trebuie să fie între 0 și 100.";
-  if (!values.dailyRateBani || !wholeNumber(values.dailyRateBani, 1, 100_000_000))
-    problems.dailyRateBani = "Tariful pe zi trebuie să fie mai mare decât 0.";
   if (values.loyaltyVersion === 2) {
     if (!wholeNumber(values.reservationsPerFreeDay, 1, 100))
       problems.reservationsPerFreeDay =
@@ -2114,71 +2097,130 @@ function settingsBody(values: BookingConfig) {
   if (values.loyaltyVersion) body.loyaltyVersion = values.loyaltyVersion;
   if (wholeNumber(values.reservationsPerFreeDay, 1, 100))
     body.reservationsPerFreeDay = values.reservationsPerFreeDay;
+  if (values.priceTableBani?.length) body.priceTableBani = values.priceTableBani;
   return body;
 }
-function Settings(props: { onSaved: () => void }) {
-  const [mobile, setMobile] = useState(false);
+/** Settings the "Fidelizare și parcare" tab owns; the tariff tab never sends them changed. */
+const generalSettingKeys = [
+  "operatorPhone",
+  "privacyPolicyUrl",
+  "capacity",
+  "requestsEnabled",
+  "loyaltyEnabled",
+  "loyaltyVersion",
+  "reservationsPerFreeDay",
+  "pointsPerDay",
+  "benefitThreshold",
+  "benefitPercent",
+  "arrivalReminderMinutes",
+  "departureReminderMinutes",
+] as const;
+type SettingsTab = "tariffs" | "general" | "mobile";
+const settingsTabs: [SettingsTab, string][] = [
+  ["tariffs", "Tarife"],
+  ["general", "Fidelizare și parcare"],
+  ["mobile", "Actualizare aplicație"],
+];
+function Settings({ onSaved }: { onSaved: () => void }) {
+  const [tab, setTab] = useState<SettingsTab>("tariffs");
+  const resource = useAdminResource<{ config: BookingConfig }>("/config", 900_000),
+    command = useCommand();
+  const [saved, setSaved] = useState<BookingConfig | null>(null);
+  const fetched = resource.data?.config;
+  // The newest of what the server answered to a save and what it last returned on a read.
+  const config =
+    saved && (!fetched || saved.revision >= fetched.revision) ? saved : fetched ?? null;
+  // Each tab sends its own fields over the latest settings, so the other tab's unsaved
+  // edits are neither sent nor lost.
+  async function save(patch: Partial<BookingConfig>) {
+    if (!config) throw new Error("Setările nu sunt încărcate.");
+    const result = await command<{ config: BookingConfig }>(
+      "/admin/config",
+      settingsBody({ ...config, ...patch }),
+      "PUT",
+    );
+    setSaved(result.config);
+    onSaved();
+    return result.config;
+  }
   return (
     <>
       <div className="segmented settings-tabs" role="group" aria-label="Categorii de setări">
-        <button type="button" aria-pressed={!mobile} onClick={() => setMobile(false)}>Tarife și fidelizare</button>
-        <button type="button" aria-pressed={mobile} onClick={() => setMobile(true)}>Actualizare aplicație</button>
+        {settingsTabs.map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>
+            {label}
+          </button>
+        ))}
       </div>
-      {mobile ? <MobileUpdateSettings /> : <BookingSettings {...props} />}
+      {tab === "mobile" ? (
+        <MobileUpdateSettings />
+      ) : !config ? (
+        <p>{resource.error || "Se încarcă setările…"}</p>
+      ) : (
+        <>
+          <div hidden={tab !== "tariffs"}>
+            <TariffSettings config={config} save={save} reload={resource.refresh} />
+          </div>
+          <div hidden={tab !== "general"}>
+            <BookingSettings
+              config={config}
+              capacityRequired={fetched?.capacity != null}
+              save={save}
+              reload={resource.refresh}
+            />
+          </div>
+        </>
+      )}
     </>
   );
 }
-function BookingSettings({ onSaved }: { onSaved: () => void }) {
+function BookingSettings({
+  config,
+  capacityRequired,
+  save,
+  reload,
+}: {
+  config: BookingConfig;
+  capacityRequired: boolean;
+  save: (patch: Partial<BookingConfig>) => Promise<BookingConfig>;
+  reload: () => Promise<void>;
+}) {
   const confirmAction = useConfirmation();
-  const resource = useAdminResource<{ config: BookingConfig }>(
-      "/config",
-      900_000,
-    ),
-    command = useCommand();
-  const [values, setValues] = useState<BookingConfig | null>(null),
+  const [values, setValues] = useState<BookingConfig>(config),
     [error, setError] = useState(""),
     [fieldErrors, setFieldErrors] = useState<Record<string, string>>({}),
     [busy, setBusy] = useState(false);
   function edit(patch: Partial<BookingConfig>) {
-    setValues((current) => (current ? { ...current, ...patch } : current));
+    setValues((current) => ({ ...current, ...patch }));
     setFieldErrors((current) => {
       const next = { ...current };
       for (const key of Object.keys(patch)) delete next[key];
       return next;
     });
   }
-  useEffect(() => {
-    if (resource.data && !values) setValues(resource.data.config);
-  }, [resource.data, values]);
-  if (!values) return <p>{resource.error || "Se încarcă setările…"}</p>;
   return (
     <section className="panel">
-      <h2>Tarife și fidelizare</h2>
+      <h2>Fidelizare și parcare</h2>
       <form
         className="settings-form"
         noValidate
         onSubmit={(event) => {
           event.preventDefault();
-          if (busy || !values) return;
-          const problems = settingsProblems(
-            values,
-            resource.data?.config.capacity != null,
-          );
+          if (busy) return;
+          const problems = settingsProblems(values, capacityRequired);
           setFieldErrors(problems);
           setError("");
           if (Object.keys(problems).length) return;
           setBusy(true);
-          void confirmAction("Salvează setările?", "Confirmă modificările tarifelor și setărilor parcării.")
-            .then((accepted) => accepted ? command<{ config: BookingConfig }>(
-            "/admin/config",
-            settingsBody(values),
-            "PUT",
-          ) : null)
+          const general = Object.fromEntries(
+            generalSettingKeys.map((key) => [key, values[key]]),
+          ) as Partial<BookingConfig>;
+          void confirmAction("Salvează setările?", "Confirmă modificările de fidelizare și ale parcării. Tarifele nu se schimbă.")
+            .then((accepted) => (accepted ? save(general) : null))
             .then((result) => {
               if (!result) return;
-              setValues(result.config);
+              setValues(result);
               setFieldErrors({});
-              onSaved();
             })
             .catch((e) => {
               const fields =
@@ -2188,9 +2230,6 @@ function BookingSettings({ onSaved }: { onSaved: () => void }) {
                   "operatorPhone",
                   "privacyPolicyUrl",
                   "capacity",
-                  "onlineDiscountPercent",
-                  "atParkingDiscountPercent",
-                  "dailyRateBani",
                   "arrivalReminderMinutes",
                   "departureReminderMinutes",
                   ...(values.loyaltyVersion === 2
@@ -2235,49 +2274,17 @@ function BookingSettings({ onSaved }: { onSaved: () => void }) {
             onChange={e => edit({ privacyPolicyUrl: e.target.value })} />
           {fieldErrors.privacyPolicyUrl ? <span className="field-error" role="alert">{fieldErrors.privacyPolicyUrl}</span> : null}
         </label>
-        {(
-          [
-            ["capacity", "Număr total de locuri"],
-            ["onlineDiscountPercent", "Reducere online (%)"],
-            ["atParkingDiscountPercent", "Reducere la parcare (%)"],
-          ] as const
-        ).map(([field, label]) => (
-          <label key={field}>
-            {label}
-            <input
-              type="number"
-              min={field === "capacity" ? 1 : 0}
-              max={field === "capacity" ? 100000 : 100}
-              className={fieldErrors[field] ? "invalid" : undefined}
-              aria-invalid={!!fieldErrors[field]}
-              {...adminNumberInput(values[field], (next) => edit({ [field]: next }))}
-            />
-            {fieldErrors[field] ? <span className="field-error" role="alert">{fieldErrors[field]}</span> : null}
-          </label>
-        ))}
         <label>
-          Tarif pe zi începută (lei)
+          Număr total de locuri
           <input
             type="number"
-            min="0.01"
-            max="1000000"
-            step="0.01"
-            className={fieldErrors.dailyRateBani ? "invalid" : undefined}
-            aria-invalid={!!fieldErrors.dailyRateBani}
-            value={
-              values.dailyRateBani
-                ? String(values.dailyRateBani / 100)
-                : ""
-            }
-            onFocus={(e) => e.target.select()}
-            onChange={(e) => {
-              const raw = e.target.value;
-              edit({
-                dailyRateBani: raw === "" ? 0 : Math.round(Number(raw) * 100),
-              });
-            }}
+            min={1}
+            max={100000}
+            className={fieldErrors.capacity ? "invalid" : undefined}
+            aria-invalid={!!fieldErrors.capacity}
+            {...adminNumberInput(values.capacity, (next) => edit({ capacity: next }))}
           />
-          {fieldErrors.dailyRateBani ? <span className="field-error" role="alert">{fieldErrors.dailyRateBani}</span> : null}
+          {fieldErrors.capacity ? <span className="field-error" role="alert">{fieldErrors.capacity}</span> : null}
         </label>
         <label className="checkbox-label">
           <input
@@ -2303,7 +2310,7 @@ function BookingSettings({ onSaved }: { onSaved: () => void }) {
           Program fidelizare
           <select
             value={values.loyaltyVersion || 1}
-            disabled={resource.data?.config.loyaltyVersion === 2}
+            disabled={config.loyaltyVersion === 2}
             onChange={(e) =>
               setValues({
                 ...values,
@@ -2389,7 +2396,7 @@ function BookingSettings({ onSaved }: { onSaved: () => void }) {
         </div>
         <p className="cache-note">
           {values.loyaltyVersion === 2
-            ? "1 punct la confirmarea unei rezervări asociate contului din aplicație. Ziua gratuită este rezervată la trimitere și consumată la confirmare. Anularea retrage punctul și restituie ziua. Schimbarea pragului se aplică rezervărilor noi; soldul se păstrează."
+            ? "1 punct la confirmarea unei rezervări asociate contului din aplicație. Ziua gratuită este rezervată la trimitere și consumată la confirmare. Anularea retrage punctul și restituie ziua. Schimbarea pragului se aplică rezervărilor noi; soldul se păstrează. O zi gratuită valorează prețul mediu pe zi al rezervării, din tabelul de tarife; reducerea metodei de plată se aplică apoi sumei rămase."
             : "Program anterior: punctele se acordă la încasare, în funcție de numărul de zile."}
         </p>
         {error ? (
@@ -2401,8 +2408,7 @@ function BookingSettings({ onSaved }: { onSaved: () => void }) {
               type="button"
               className="button secondary"
               onClick={() =>
-                void resource.refresh().then(() => {
-                  setValues(null);
+                void reload().then(() => {
                   setFieldErrors({});
                   setError("");
                 })

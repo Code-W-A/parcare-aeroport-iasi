@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
 import { z } from "zod";
 import { ApiError } from "../access";
+import { hasPriceTable, listPriceBani, percentOfBani, priceTableProblems } from "../tariff";
 import type {
   BookingConfig,
   BookingInput,
@@ -47,6 +48,8 @@ export const configSchema = z
     capacity: z.number().int().min(1).max(100000).optional(),
     onlineDiscountPercent: z.number().int().min(0).max(100).default(0),
     atParkingDiscountPercent: z.number().int().min(0).max(100).default(0),
+    // Omitted by an admin page older than the table: the saved table stays.
+    priceTableBani: z.array(z.number()).optional(),
     loyaltyVersion: z.union([z.literal(1), z.literal(2)]).optional(),
     reservationsPerFreeDay: z.number().int().min(1).max(100).default(4),
     expectedRevision: z.number().int().nonnegative(),
@@ -59,7 +62,16 @@ export const configSchema = z
     arrivalReminderMinutes: z.number().int().min(0).max(10080),
     departureReminderMinutes: z.number().int().min(0).max(1440),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    if (value.priceTableBani === undefined) return;
+    for (const problem of priceTableProblems(value.priceTableBani))
+      ctx.addIssue({
+        code: "custom",
+        path: ["priceTableBani", ...(problem.day ? [problem.day - 1] : [])],
+        message: problem.message,
+      });
+  });
 const localDate = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
 export const periodSchema = z.object({
   arrival: localDate,
@@ -194,20 +206,24 @@ export function pricing(
   config: BookingConfig,
   percent = 0,
 ): Pricing {
-  if (!config.configured || config.dailyRateBani <= 0)
+  if (
+    !config.configured ||
+    (!hasPriceTable(config) && !(config.dailyRateBani > 0))
+  )
     throw new ApiError(
       409,
       "CONFLICT",
       "Tarifele trebuie configurate de administrator.",
     );
   const { days } = period(input);
-  const subtotalBani = days * config.dailyRateBani;
-  const discountBani = Math.round((subtotalBani * percent) / 100);
+  const subtotalBani = listPriceBani(days, config);
+  const discountBani = percentOfBani(subtotalBani, percent);
   return {
     manualAdjustmentBani: 0,
     discountPercent: percent,
     days,
-    dailyRateBani: config.dailyRateBani,
+    // The stay's average price per day: the configured rate when there is no table.
+    dailyRateBani: Math.round(subtotalBani / days),
     subtotalBani,
     discountBani,
     totalBani: subtotalBani - discountBani,
@@ -220,6 +236,13 @@ export function normalize(value: string) {
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/[^a-z0-9]/g, "");
+}
+// Search input: like normalize(), but a +40 / 0040 / 40… phone becomes the stored 0… form.
+export function searchTerm(raw: string) {
+  const value = raw.trim(), key = normalize(value);
+  if (!/^[\d +()-]+$/.test(value)) return key;
+  if (/^(\+|00)\s*40/.test(value)) return "0" + key.replace(/^(00)?40/, "");
+  return key.length === 11 && key.startsWith("40") ? "0" + key.slice(2) : key;
 }
 export function prefixes(...values: string[]) {
   const set = new Set<string>();

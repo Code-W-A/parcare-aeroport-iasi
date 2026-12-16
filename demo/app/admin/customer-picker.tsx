@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { invalidateAdmin } from "../../lib/admin-cache";
 import { ApiFailure, staffRequest } from "../../lib/foundation";
+import { searchHint } from "./data";
 import type { CustomerProfileInput, LoyaltyRecord, Page } from "../../lib/foundation-contracts";
 import { useModal } from "./booking-dialog";
 
@@ -56,7 +57,8 @@ export function CustomerPicker({
 
   const normalizedQuery = query.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]/g, "");
-  const search = normalizedQuery.length >= 2 ? normalizedQuery.slice(0, 24) : "";
+  const hint = searchHint(query);
+  const search = hint ? "" : normalizedQuery.slice(0, 24);
 
   return (
     <dialog
@@ -95,6 +97,8 @@ export function CustomerPicker({
             {feedback && <p role="status">{feedback}</p>}
             {registered ? (
               <CustomerResult customer={registered} onSelect={onSelect} />
+            ) : hint ? (
+              <p className="empty">{hint}</p>
             ) : (
               <CustomerResults key={search} query={search} onSelect={onSelect} />
             )}

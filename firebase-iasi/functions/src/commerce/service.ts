@@ -43,6 +43,7 @@ import {
   earnDay,
   reverseDay,
 } from "./free-days";
+import { billableAfterFreeDays, extraDayBani, percentOfBani } from "../tariff";
 const db = () => getFirestore();
 export function assertNotDeleting(snapshot: FirebaseFirestore.DocumentSnapshot) {
   if (snapshot.get("deletionInProgress"))
@@ -95,8 +96,9 @@ async function customerIdForGuest(uid: string) {
 function priceWithFreeDays(input: { arrival: string; departure: string }, config: BookingConfig, methodDiscount: number, available: number) {
   const base = pricing(input, config, methodDiscount);
   const freeDaysApplied = methodDiscount < 100 ? Math.min(base.days, available) : 0;
-  const billableBani = (base.days - freeDaysApplied) * base.dailyRateBani;
-  const totalBani = billableBani - Math.round(billableBani * methodDiscount / 100);
+  // A free day is worth the stay's average price per day; the method discount follows.
+  const billableBani = billableAfterFreeDays(base.subtotalBani, base.days, freeDaysApplied);
+  const totalBani = billableBani - percentOfBani(billableBani, methodDiscount);
   return {
     ...base,
     totalBani,
@@ -198,14 +200,24 @@ export async function saveConfig(
         "Programul nou nu poate fi retrogradat.",
       );
     const { expectedRevision, ...fields } = input;
+    // A body without a table (an admin page older than tables) keeps the saved one.
+    const priceTableBani = fields.priceTableBani ?? actual.priceTableBani;
     const result: BookingConfig = {
       ...actual,
       ...fields,
+      ...(priceTableBani?.length
+        ? {
+            priceTableBani,
+            // App builds older than tables show this rate as the tariff per day.
+            dailyRateBani: Math.max(1, extraDayBani(priceTableBani)),
+          }
+        : {}),
       configured: true,
       revision: actual.revision + 1,
       currency: "RON",
       timeZone: "Europe/Bucharest",
     };
+    if (!result.priceTableBani?.length) delete result.priceTableBani;
     tx.set(configRef(), result);
     tx.create(ref, { fingerprint, result, createdAt: Timestamp.now() });
     tx.create(db().collection("configurationAudit").doc(), {

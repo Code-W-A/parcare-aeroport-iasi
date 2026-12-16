@@ -93,3 +93,11 @@ export function exportReport(rows: { booking: Booking; time: string; kind: strin
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+
+export const searchHint = (raw: string) => {
+  const q = raw.trim();
+  if (!q) return "";
+  const digits = /^[\d +()-]+$/.test(q);
+  const size = digits ? q.replace(/\D/g, "").length : q.normalize("NFD").replace(/[^\p{L}\p{N}]/gu, "").length;
+  return size < (digits ? 4 : 2) ? "Caută minimum 2 caractere sau 4 cifre pentru telefon." : "";
+};
