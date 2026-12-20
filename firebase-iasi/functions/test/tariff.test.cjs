@@ -144,11 +144,11 @@ after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
 });
 
-test("price table: every day to 30, the 30th day's rate after it, the old daily rate, free days and validation", () => {
+test("price table: every day to 30, the admin's rate per day after it, the old daily rate, free days and validation", () => {
   const site = { dailyRateBani: 2000, priceTableBani: SITE };
   for (let days = 1; days <= 30; days++)
     assert.equal(tariff.listPriceBani(days, site), SITE[days - 1]);
-  // Past 30 days every extra day costs 600 lei / 30 = 20 lei.
+  // Past 30 days every extra day costs the rate the admin set, here 20 lei (600 lei / 30).
   assert.equal(tariff.extraDayBani(SITE), 2000);
   for (const [days, total] of [[31, 620], [45, 900], [60, 1200], [366, 7320]])
     assert.equal(tariff.listPriceBani(days, site), lei(total));
@@ -164,6 +164,13 @@ test("price table: every day to 30, the 30th day's rate after it, the old daily 
   const odd = [...SITE.slice(0, 29), lei(599)];
   assert.equal(tariff.extraDayBani(odd), 1997);
   assert.equal(tariff.listPriceBani(31, { dailyRateBani: 1997, priceTableBani: odd }), 61897);
+  // The customer's rule: 19,90 lei for every day past 30, whatever the table's last row is.
+  const set = { dailyRateBani: 1990, priceTableBani: SITE };
+  for (let days = 1; days <= 30; days++) assert.equal(tariff.listPriceBani(days, set), SITE[days - 1]);
+  assert.equal(tariff.listPriceBani(31, set), lei(600) + 1990);
+  assert.equal(tariff.listPriceBani(35, set), lei(600) + 5 * 1990);
+  assert.equal(tariff.listPriceBani(60, set), lei(600) + 30 * 1990);
+  assert.equal(tariff.fromDailyBani(set), 1990);
   assert.throws(() => tariff.listPriceBani(0, site), RangeError);
   assert.throws(() => tariff.listPriceBani(1.5, site), RangeError);
   // A free day is worth the stay's average day: 175 lei for 7 days, one free, leaves 150 lei.
@@ -205,7 +212,7 @@ test("price table: every day to 30, the 30th day's rate after it, the old daily 
   );
 });
 
-test("settings accept only a valid 30-day table, keep it from older admin pages and derive the extra-day rate", async () => {
+test("settings accept only a valid 30-day table, keep it from older admin pages and keep the admin's extra-day rate", async () => {
   let current = (await call("GET", "/v1/config")).body.config;
   assert.equal(current.configured, false);
   current = await save({ dailyRateBani: 3000, onlineDiscountPercent: 15 });
@@ -235,7 +242,7 @@ test("settings accept only a valid 30-day table, keep it from older admin pages 
     assert.match(refused.body.fields.priceTableBani, message);
   }
   assert.equal((await call("GET", "/v1/config")).body.config.revision, current.revision);
-  const body = settings(current, { priceTableBani: SITE }), idem = key();
+  const body = settings(current, { priceTableBani: SITE, dailyRateBani: 2000 }), idem = key();
   const saved = await call("PUT", "/v1/admin/config", admin, body, idem);
   assert.equal(saved.status, 200, JSON.stringify(saved.body));
   assert.deepEqual(saved.body.config.priceTableBani, SITE);
@@ -247,12 +254,26 @@ test("settings accept only a valid 30-day table, keep it from older admin pages 
     409,
   );
   assert.deepEqual((await call("GET", "/v1/config")).body.config.priceTableBani, SITE);
-  // An admin page from before tables sends its old daily rate and no table.
+  // The rate past 30 days is the admin's, not derived from the table: 19,90 lei is kept.
+  const custom = await call(
+    "PUT",
+    "/v1/admin/config",
+    admin,
+    settings(saved.body.config, { priceTableBani: SITE, dailyRateBani: 1990 }),
+  );
+  assert.equal(custom.status, 200, JSON.stringify(custom.body));
+  assert.equal(custom.body.config.dailyRateBani, 1990);
+  assert.equal(
+    (await call("PUT", "/v1/admin/config", admin, settings(custom.body.config, { dailyRateBani: 0 }))).body.fields
+      .dailyRateBani,
+    "Prețul pe zi peste 30 de zile trebuie să fie între 0,01 și 1.000.000 lei.",
+  );
+  // An admin page from before tables sends no table: the saved one stays.
   const older = await call(
     "PUT",
     "/v1/admin/config",
     admin,
-    settings(saved.body.config, { dailyRateBani: 3000 }),
+    settings(custom.body.config, { dailyRateBani: 2000 }),
   );
   assert.equal(older.status, 200, JSON.stringify(older.body));
   assert.deepEqual(older.body.config.priceTableBani, SITE);
@@ -282,6 +303,11 @@ test("quotes and requests charge the table price with the payment method's disco
   assert.equal((await quote(period(offset, 1), "online")).body.quote.totalBani, 6375);
   assert.equal((await quote(period(offset, 7), "online")).body.quote.totalBani, 14875);
   assert.equal((await quote(period(offset, 45), "online")).body.quote.totalBani, 76500);
+  // 19,90 lei a day past 30: 35 days cost 600 lei + 5 × 19,90 lei = 699,50 lei.
+  await save({ dailyRateBani: 1990 });
+  assert.equal((await quote(period(offset, 35), "at_parking")).body.quote.subtotalBani, 69950);
+  assert.equal((await quote(period(offset, 30), "at_parking")).body.quote.subtotalBani, 60000);
+  await save({ dailyRateBani: 2000 });
   // A started day counts whole: 7 days and 1 hour bill 8 days (200 lei).
   const started = { arrival: day(offset) + "T10:00", departure: day(offset + 7) + "T11:00" };
   assert.equal((await quote(started, "at_parking")).body.quote.subtotalBani, 20000);

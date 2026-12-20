@@ -43,7 +43,7 @@ import {
   earnDay,
   reverseDay,
 } from "./free-days";
-import { billableAfterFreeDays, extraDayBani, percentOfBani } from "../tariff";
+import { billableAfterFreeDays, percentOfBani } from "../tariff";
 const db = () => getFirestore();
 export function assertNotDeleting(snapshot: FirebaseFirestore.DocumentSnapshot) {
   if (snapshot.get("deletionInProgress"))
@@ -205,13 +205,8 @@ export async function saveConfig(
     const result: BookingConfig = {
       ...actual,
       ...fields,
-      ...(priceTableBani?.length
-        ? {
-            priceTableBani,
-            // App builds older than tables show this rate as the tariff per day.
-            dailyRateBani: Math.max(1, extraDayBani(priceTableBani)),
-          }
-        : {}),
+      // With a table, dailyRateBani is what each day past it costs, as the admin set it.
+      ...(priceTableBani?.length ? { priceTableBani } : {}),
       configured: true,
       revision: actual.revision + 1,
       currency: "RON",

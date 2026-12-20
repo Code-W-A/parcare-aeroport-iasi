@@ -3,9 +3,9 @@ import { useState, type ChangeEvent, type FocusEvent, type FormEvent } from "rea
 import { ApiFailure } from "../../lib/foundation";
 import type { BookingConfig } from "../../lib/foundation-contracts";
 import {
+  MAX_TARIFF_BANI,
   TARIFF_TABLE_DAYS,
   daysLabel,
-  extraDayBani,
   listPriceBani,
   percentOfBani,
   priceTableProblems,
@@ -65,6 +65,9 @@ export function TariffSettings({ config, save, reload }: Props) {
   const [atParking, setAtParking] = useState<number | undefined>(
     config.atParkingDiscountPercent ?? 0,
   );
+  const [extraRaw, setExtraRaw] = useState(() =>
+    config.dailyRateBani > 0 ? leiText(config.dailyRateBani) : "",
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   // Reloading helps only when the server refused the save (say, settings changed meanwhile).
@@ -73,7 +76,10 @@ export function TariffSettings({ config, save, reload }: Props) {
   const table = rows.map(parseLei);
   const complete = table.every((value): value is number => value !== null);
   const valid = complete && priceTableProblems(table).length === 0;
-  const tariff = valid ? { dailyRateBani: extraDayBani(table), priceTableBani: table } : null;
+  const extraRate = parseLei(extraRaw);
+  const extraValid = extraRate !== null && extraRate >= 1 && extraRate <= MAX_TARIFF_BANI;
+  const tariff =
+    valid && extraValid ? { dailyRateBani: extraRate, priceTableBani: table } : null;
   const onlinePercent = percentValid(online) ? online : null;
   const parkingPercent = percentValid(atParking) ? atParking : null;
 
@@ -98,6 +104,11 @@ export function TariffSettings({ config, save, reload }: Props) {
       if (problem.day) found[`day-${problem.day}`] ||= problem.message;
       else found.table = problem.message;
     }
+    if (!extraValid)
+      found.dailyRateBani =
+        extraRaw.trim() === ""
+          ? `Completează prețul pe zi peste ${daysLabel(TARIFF_TABLE_DAYS)}.`
+          : `Prețul pe zi peste ${daysLabel(TARIFF_TABLE_DAYS)} trebuie să fie între 0,01 și 1.000.000 lei.`;
     if (!percentValid(online))
       found.onlineDiscountPercent = "Reducerea online trebuie să fie un număr întreg între 0 și 100.";
     if (!percentValid(atParking))
@@ -125,19 +136,27 @@ export function TariffSettings({ config, save, reload }: Props) {
       if (!accepted) return;
       const saved = await save({
         priceTableBani,
-        dailyRateBani: Math.max(1, extraDayBani(priceTableBani)),
+        dailyRateBani: extraRate as number,
         onlineDiscountPercent: online,
         atParkingDiscountPercent: atParking,
       });
       setRows(initialRows(saved));
+      setExtraRaw(leiText(saved.dailyRateBani));
       setOnline(saved.onlineDiscountPercent ?? 0);
       setAtParking(saved.atParkingDiscountPercent ?? 0);
       setErrors({});
     } catch (cause) {
       const fields = cause instanceof ApiFailure ? cause.fields || {} : {};
-      const { priceTableBani: tableError, onlineDiscountPercent, atParkingDiscountPercent, ...other } = fields;
+      const {
+        priceTableBani: tableError,
+        dailyRateBani,
+        onlineDiscountPercent,
+        atParkingDiscountPercent,
+        ...other
+      } = fields;
       setErrors({
         ...(tableError ? { table: tableError } : {}),
+        ...(dailyRateBani ? { dailyRateBani } : {}),
         ...(onlineDiscountPercent ? { onlineDiscountPercent } : {}),
         ...(atParkingDiscountPercent ? { atParkingDiscountPercent } : {}),
       });
@@ -174,8 +193,8 @@ export function TariffSettings({ config, save, reload }: Props) {
       <form className="settings-form tariff-form" noValidate onSubmit={(event) => void submit(event)}>
         <p className="cache-note">
           Completează prețul total pentru fiecare durată, înainte de reduceri. O zi începută se
-          plătește întreagă. Peste {daysLabel(TARIFF_TABLE_DAYS)}, fiecare zi în plus costă cât
-          prețul pe zi de la {daysLabel(TARIFF_TABLE_DAYS)}.
+          plătește întreagă. Peste {daysLabel(TARIFF_TABLE_DAYS)}, fiecare zi în plus costă
+          prețul pe zi completat mai jos.
           {config.priceTableBani?.length || !(config.dailyRateBani > 0)
             ? null
             : " Tabelul este precompletat cu tariful actual pe zi, deci clienții plătesc la fel până când salvezi alte prețuri."}
@@ -208,6 +227,31 @@ export function TariffSettings({ config, save, reload }: Props) {
               {errors[field] ? <span className="field-error" role="alert">{errors[field]}</span> : null}
             </label>
           ))}
+          <label>
+            Preț pe zi peste {daysLabel(TARIFF_TABLE_DAYS)} (lei)
+            <input
+              type="number"
+              min="0.01"
+              max="1000000"
+              step="0.01"
+              inputMode="decimal"
+              className={errors.dailyRateBani ? "invalid" : undefined}
+              aria-invalid={!!errors.dailyRateBani}
+              value={extraRaw}
+              onFocus={(event) => event.target.select()}
+              onChange={(event) => {
+                setExtraRaw(event.target.value);
+                setErrors((current) => {
+                  const rest = { ...current };
+                  delete rest.dailyRateBani;
+                  return rest;
+                });
+              }}
+            />
+            {errors.dailyRateBani ? (
+              <span className="field-error" role="alert">{errors.dailyRateBani}</span>
+            ) : null}
+          </label>
         </div>
         {errors.table ? <p className="field-error" role="alert">{errors.table}</p> : null}
         <div className="table-wrap tariff-table" role="region" aria-label="Tabel tarife" tabIndex={0}>
@@ -269,7 +313,7 @@ export function TariffSettings({ config, save, reload }: Props) {
         </div>
         <p className="cache-note" role="status">
           {tariff
-            ? `Peste ${daysLabel(TARIFF_TABLE_DAYS)}: + ${money(extraDayBani(tariff.priceTableBani))} pentru fiecare zi în plus (prețul pe zi de la ${daysLabel(TARIFF_TABLE_DAYS)}). Ultimele trei rânduri sunt calculate automat.`
+            ? `Peste ${daysLabel(TARIFF_TABLE_DAYS)}: + ${money(tariff.dailyRateBani)} pentru fiecare zi în plus. Ultimele trei rânduri sunt calculate automat.`
             : "Completează corect toate prețurile ca să vezi ce plătește clientul."}
         </p>
         {error ? (

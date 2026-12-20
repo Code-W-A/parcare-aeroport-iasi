@@ -5,8 +5,9 @@
  * compute the same price: keep it free of imports and edit only this copy.
  *
  * A tariff is a price table with one total for every stay length from 1 to
- * TARIFF_TABLE_DAYS started days. Every day past the table costs the per-day price of its
- * last row. Before an administrator saves a table, a single rate per started day applies.
+ * TARIFF_TABLE_DAYS started days. Every day past the table costs dailyRateBani, a price
+ * per day the administrator sets. Before an administrator saves a table, dailyRateBani is
+ * the single rate per started day.
  * Amounts are whole bani (1 leu = 100 bani).
  */
 export const TARIFF_TABLE_DAYS = 30;
@@ -34,7 +35,10 @@ export function daysLabel(days: number) {
       : `${days} zile`;
 }
 
-/** What each day past the table costs: the last row's price per day, rounded to bani. */
+/**
+ * The last row's price per day, rounded to bani: the suggested price of a day past the
+ * table, and what it cost before the administrator could set one.
+ */
 export function extraDayBani(table: readonly number[]) {
   return Math.round(table[table.length - 1] / table.length);
 }
@@ -46,18 +50,18 @@ export function listPriceBani(days: number, tariff: Tariff) {
   const table = tariff.priceTableBani;
   if (!table || !table.length) return days * tariff.dailyRateBani;
   if (days <= table.length) return table[days - 1];
-  return table[table.length - 1] + (days - table.length) * extraDayBani(table);
+  return table[table.length - 1] + (days - table.length) * tariff.dailyRateBani;
 }
 
 /**
  * Lowest price per day of any stay, in bani with decimals: the "de la … lei / zi" figure.
- * Past the table the price per day only approaches the extra-day price, which is included.
+ * Past the table the price per day only approaches dailyRateBani, which is included.
  */
 export function fromDailyBani(tariff: Tariff) {
   const table = tariff.priceTableBani;
   if (!table || !table.length) return tariff.dailyRateBani;
   return Math.min(
-    extraDayBani(table),
+    tariff.dailyRateBani,
     ...table.map((total, index) => total / (index + 1)),
   );
 }

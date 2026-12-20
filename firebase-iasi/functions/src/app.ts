@@ -107,7 +107,7 @@ const settingFieldMessage: Record<string, string> = {
   onlineDiscountPercent: "Reducerea online trebuie să fie între 0 și 100.",
   atParkingDiscountPercent: "Reducerea la parcare trebuie să fie între 0 și 100.",
   reservationsPerFreeDay: "Numărul de rezervări trebuie să fie între 1 și 100.",
-  dailyRateBani: "Tariful pe zi trebuie să fie mai mare decât 0.",
+  dailyRateBani: "Prețul pe zi peste 30 de zile trebuie să fie între 0,01 și 1.000.000 lei.",
   priceTableBani: "Fiecare durată de la 1 la 30 de zile are nevoie de un preț între 0,01 și 1.000.000 lei.",
   pointsPerDay: "Punctele pe zi trebuie să fie între 0 și 10000.",
   benefitThreshold: "Pragul de puncte trebuie să fie cel puțin 1.",
