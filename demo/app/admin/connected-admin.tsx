@@ -85,6 +85,11 @@ const paymentLabels = {
   paid_at_site: "Achitat la locație",
   paid_online: "Achitat online",
 };
+const cancellationLabels = {
+  pending: "în așteptare",
+  approved: "aprobată",
+  rejected: "respinsă",
+};
 const activityLabels: Record<string, string> = {
   request: "Cerere de rezervare",
   create: "Rezervare creată",
@@ -1823,22 +1828,33 @@ function BookingEditor({
               </div>
               {current.cancellationRequest && (
                 <div className="notice">
-                  Anulare: {current.cancellationRequest.status} ·{" "}
+                  Cerere de anulare{" "}
+                  {cancellationLabels[current.cancellationRequest.status]} ·{" "}
                   {current.cancellationRequest.reason}
                   {current.cancellationRequest.status === "pending" && (
                     <>
-                      <button
-                        disabled={busy || !reason.trim()}
-                        onClick={() => void save("cancel")}
-                      >
-                        Aprobă anularea (completează motivul)
-                      </button>
-                      <button
-                        disabled={busy || !reason.trim()}
-                        onClick={() => void save("reject-cancellation")}
-                      >
-                        Respinge anularea (completează motivul)
-                      </button>
+                      <div className="actions">
+                        <button
+                          className="button danger"
+                          disabled={busy || !reason.trim()}
+                          onClick={() => void save("cancel")}
+                        >
+                          Aprobă anularea
+                        </button>
+                        <button
+                          className="button secondary"
+                          disabled={busy || !reason.trim()}
+                          onClick={() => void save("reject-cancellation")}
+                        >
+                          Respinge anularea
+                        </button>
+                      </div>
+                      {!reason.trim() && (
+                        <p className="cache-note">
+                          Completează motivul de mai jos ca să aprobi sau să
+                          respingi cererea.
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
