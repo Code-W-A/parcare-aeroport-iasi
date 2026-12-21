@@ -17,7 +17,8 @@ const input = {
   licensePlate: "IS 20 ANA",
   flight: "RO 701",
   arrival: day(3) + "T10:00",
-  departure: day(5) + "T10:00",
+  // Two calendar days, as the website bills them.
+  departure: day(4) + "T10:00",
 };
 async function identity(email, role) {
   const auth = getAuth();
@@ -469,7 +470,7 @@ test("paid edits preserve financial snapshot, carry difference and audit; manual
   const editedInput = {
     ...input,
     phone: b.phone,
-    departure: day(6) + "T10:00",
+    departure: day(5) + "T10:00",
   };
   assert.equal(
     (
@@ -917,7 +918,7 @@ test('method discounts choose the greater percentage, including zero, equality a
 test('v2 reset, four confirmations earn a day, free booking reserves/consumes once, cancellation reverses and releases',async()=>{
  const db=getFirestore();await db.doc('publicConfig/booking').update({loyaltyVersion:2,reservationsPerFreeDay:4,loyaltyEnabled:true,onlineDiscountPercent:0,atParkingDiscountPercent:0,capacity:100});
  let offset=170;
- async function request(){const data={...input,licensePlate:'IS 77 NEW',arrival:day(offset)+'T10:00',departure:day(offset+1)+'T10:00'};offset+=2;const q=(await call('POST','/v1/quotes',guest,{arrival:data.arrival,departure:data.departure})).body.quote;const result=await call('POST','/v1/bookings/requests',guest,{...data,configRevision:q.configRevision,benefitRevision:q.benefitRevision,expiresAt:q.expiresAt});assert.equal(result.status,200,JSON.stringify(result.body));return result.body;}
+ async function request(){const data={...input,licensePlate:'IS 77 NEW',arrival:day(offset)+'T10:00',departure:day(offset)+'T18:00'};offset+=2;const q=(await call('POST','/v1/quotes',guest,{arrival:data.arrival,departure:data.departure})).body.quote;const result=await call('POST','/v1/bookings/requests',guest,{...data,configRevision:q.configRevision,benefitRevision:q.benefitRevision,expiresAt:q.expiresAt});assert.equal(result.status,200,JSON.stringify(result.body));return result.body;}
  let latest;
  for(let i=0;i<4;i++){const b=await request();latest=await action(b.booking,'confirm');assert.equal(latest.status,200);assert.equal(latest.body.loyalty.freeDays.points,i+1);}
  assert.equal(latest.body.loyalty.freeDays.available,1);assert.equal(latest.body.loyalty.freeDays.progress,0);assert.ok(latest.body.loyalty.legacyLoyalty);
@@ -927,7 +928,7 @@ test('v2 reset, four confirmations earn a day, free booking reserves/consumes on
  assert.equal((await action(confirmed.body.booking,'payment-at-site')).status,409);
  const cancelled=await action(confirmed.body.booking,'cancel',{reason:'Test anulare'});assert.equal(cancelled.status,200);assert.equal(cancelled.body.loyalty.freeDays.points,4);assert.equal(cancelled.body.loyalty.freeDays.available,1);
  const another=await request();assert.equal(another.booking.pricing.totalBani,0);
- const edited=await call('PATCH',`/v1/admin/bookings/${another.booking.id}`,staff,{expectedRevision:another.booking.revision,reason:'Extindere la trei zile',details:{...input,arrival:another.booking.arrival,departure:day(offset+1)+'T10:00'}});assert.equal(edited.status,200,JSON.stringify(edited.body));assert.ok(edited.body.booking.pricing.totalBani>0);assert.equal(edited.body.loyalty.freeDays.available,0);assert.equal(edited.body.loyalty.freeDays.reserved,1);
+ const edited=await call('PATCH',`/v1/admin/bookings/${another.booking.id}`,staff,{expectedRevision:another.booking.revision,reason:'Extindere la trei zile',details:{...input,arrival:another.booking.arrival,departure:day(offset)+'T10:00'}});assert.equal(edited.status,200,JSON.stringify(edited.body));assert.ok(edited.body.booking.pricing.totalBani>0);assert.equal(edited.body.loyalty.freeDays.available,0);assert.equal(edited.body.loyalty.freeDays.reserved,1);
  assert.equal(edited.body.booking.loyaltyV2.freeDaysApplied,1);
  await db.doc('publicConfig/booking').update({loyaltyEnabled:false});
  const disabled=await request();assert.ok(disabled.booking.pricing.totalBani>0);const dc=await action(disabled.booking,'confirm');assert.equal(dc.body.loyalty.freeDays.points,4);
@@ -979,7 +980,7 @@ test("manual verified association shares the reservation and earns once under th
   assert.equal(registration.status, 200, JSON.stringify(registration.body));
   assert.equal(registration.body.customer.ownerUid, owner.uid);
   const { car } = await configureManualCustomer(staff, registration.body.customer.id, details, input);
-  const payload = {...input,savedCarId:car.id,arrival:day(210)+"T10:00",departure:day(211)+"T10:00",customerDetails:details,customerId:registration.body.customer.id};
+  const payload = {...input,savedCarId:car.id,arrival:day(210)+"T10:00",departure:day(210)+"T18:00",customerDetails:details,customerId:registration.body.customer.id};
   const create = (body, idem=key()) => call("POST","/v1/admin/bookings",staff,body,idem);
   await db.doc("publicConfig/booking").update({loyaltyVersion:2, loyaltyEnabled:true,reservationsPerFreeDay:1,capacity:100});
   assert.equal((await create({...payload,ownerUid:other.uid})).status,400);
@@ -1136,7 +1137,7 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
       licensePlate: plate,
       paymentMethod: method,
       arrival: day(offset) + "T10:00",
-      departure: day(offset + days) + "T10:00",
+      departure: day(offset + days - 1) + "T18:00",
     };
     const quote = (await call("POST", "/v1/quotes", guest, {
       arrival: data.arrival,
@@ -1270,7 +1271,7 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
     const shortened = await call("PATCH", `/v1/admin/bookings/${multiday.body.booking.id}`, staff, {
       expectedRevision: multiday.body.booking.revision,
       reason: "Scurtare rezervare",
-      details: { ...input, licensePlate: "IS 38 MUL", arrival: day(470) + "T10:00", departure: day(471) + "T10:00" },
+      details: { ...input, licensePlate: "IS 38 MUL", arrival: day(470) + "T10:00", departure: day(470) + "T18:00" },
     });
     assert.equal(shortened.status, 200, JSON.stringify(shortened.body));
     assert.equal(shortened.body.loyalty.freeDays.reserved, 1);

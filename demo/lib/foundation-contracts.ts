@@ -65,16 +65,16 @@ export type BookingConfig = {
   onlineDiscountPercent?: number;
   atParkingDiscountPercent?: number;
   /**
-   * Total price in bani of a stay of 1, 2, … 30 started days (index 0 is one day), before
+   * Total price in bani of a stay of 1, 2, … 30 calendar days (index 0 is one day), before
    * discounts. Each day past the last row costs dailyRateBani (tariff.ts). Absent until
-   * an administrator saves a table: then every started day costs dailyRateBani.
+   * an administrator saves a table: then every day costs dailyRateBani.
    */
   priceTableBani?: number[];
   revision: number;
   configured: boolean;
   timeZone: "Europe/Bucharest";
   currency: "RON";
-  /** Price of one started day without a table; with one, what each day past the table costs, set by the admin. */
+  /** Price of one day without a table; with one, what each day past the table costs, set by the admin. */
   dailyRateBani: number;
   requestsEnabled: boolean;
   loyaltyEnabled: boolean;

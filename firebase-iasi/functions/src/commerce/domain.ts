@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
 import { z } from "zod";
 import { ApiError } from "../access";
-import { hasPriceTable, listPriceBani, percentOfBani, priceTableProblems } from "../tariff";
+import { calendarDays, hasPriceTable, listPriceBani, percentOfBani, priceTableProblems } from "../tariff";
 import type {
   BookingConfig,
   BookingInput,
@@ -193,12 +193,14 @@ export function period(input: { arrival: string; departure: string }) {
       "VALIDATION_ERROR",
       "Plecarea trebuie să fie după sosire; durata maximă este un an.",
     );
+  const arrivalDay = input.arrival.slice(0, 10),
+    departureDay = input.departure.slice(0, 10);
   return {
     arrivalAt,
     departureAt,
-    arrivalDay: input.arrival.slice(0, 10),
-    departureDay: input.departure.slice(0, 10),
-    days: Math.max(1, Math.ceil(duration / 86400_000)),
+    arrivalDay,
+    departureDay,
+    days: calendarDays(arrivalDay, departureDay),
   };
 }
 export function pricing(

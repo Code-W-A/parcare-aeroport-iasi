@@ -27,9 +27,10 @@ function calm(from) {
     if (end - start === 70 * 86400_000) return offset;
   }
 }
+// A stay billed `days` calendar days: drop-off at 10:00, pick-up at 18:00 on the last day.
 const period = (offset, days) => ({
   arrival: day(offset) + "T10:00",
-  departure: day(offset + days) + "T10:00",
+  departure: day(offset + days - 1) + "T18:00",
 });
 async function identity(email, role) {
   const user = await getAuth().createUser({ email, password: "Local-Only-123456!" });
@@ -142,6 +143,20 @@ before(async () => {
 });
 after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
+});
+
+test("calendar days: both end days count, across months, years and clock changes", () => {
+  for (const [from, to, days] of [
+    ["2027-01-01", "2027-01-01", 1],
+    ["2027-01-01", "2027-01-02", 2],
+    ["2027-01-01", "2027-02-14", 45],
+    ["2027-01-01", "2027-03-01", 60],
+    ["2028-02-28", "2028-03-01", 3],
+    ["2026-12-31", "2027-01-01", 2],
+    ["2027-03-27", "2027-03-29", 3],
+    ["2027-10-30", "2027-11-01", 3],
+  ])
+    assert.equal(tariff.calendarDays(from, to), days, from + " → " + to);
 });
 
 test("price table: every day to 30, the admin's rate per day after it, the old daily rate, free days and validation", () => {
@@ -308,9 +323,14 @@ test("quotes and requests charge the table price with the payment method's disco
   assert.equal((await quote(period(offset, 35), "at_parking")).body.quote.subtotalBani, 69950);
   assert.equal((await quote(period(offset, 30), "at_parking")).body.quote.subtotalBani, 60000);
   await save({ dailyRateBani: 2000 });
-  // A started day counts whole: 7 days and 1 hour bill 8 days (200 lei).
-  const started = { arrival: day(offset) + "T10:00", departure: day(offset + 7) + "T11:00" };
-  assert.equal((await quote(started, "at_parking")).body.quote.subtotalBani, 20000);
+  // Calendar days, as on the website: the hours never matter, both end days count.
+  const span = (from, to, hours) => ({ arrival: day(offset + from) + "T" + hours[0], departure: day(offset + to) + "T" + hours[1] });
+  const billed = async (period) => (await quote(period, "at_parking")).body.quote;
+  assert.equal((await billed(span(0, 0, ["06:00", "23:30"]))).days, 1);
+  assert.equal((await billed(span(0, 1, ["10:00", "10:00"]))).subtotalBani, 10000);
+  assert.equal((await billed(span(0, 2, ["18:00", "08:00"]))).subtotalBani, 13000);
+  assert.equal((await billed(span(0, 2, ["08:00", "18:00"]))).subtotalBani, 13000);
+  assert.equal((await billed(span(0, 7, ["10:00", "11:00"]))).subtotalBani, 20000);
   await save({ atParkingDiscountPercent: 10 });
   assert.equal((await quote(period(offset, 7), "at_parking")).body.quote.totalBani, 15750);
   await save({ atParkingDiscountPercent: 0, onlineDiscountPercent: 100 });

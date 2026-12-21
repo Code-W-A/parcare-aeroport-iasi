@@ -4,10 +4,12 @@
  * this file to next-js/demo/lib and expo-mobile-app/lib/foundation, so the three always
  * compute the same price: keep it free of imports and edit only this copy.
  *
+ * A stay is billed by calendar days, as on the website: the drop-off day, the pick-up day
+ * and every day between count, whatever the hours (see calendarDays).
  * A tariff is a price table with one total for every stay length from 1 to
- * TARIFF_TABLE_DAYS started days. Every day past the table costs dailyRateBani, a price
+ * TARIFF_TABLE_DAYS days. Every day past the table costs dailyRateBani, a price
  * per day the administrator sets. Before an administrator saves a table, dailyRateBani is
- * the single rate per started day.
+ * the single rate per day.
  * Amounts are whole bani (1 leu = 100 bani).
  */
 export const TARIFF_TABLE_DAYS = 30;
@@ -43,7 +45,17 @@ export function extraDayBani(table: readonly number[]) {
   return Math.round(table[table.length - 1] / table.length);
 }
 
-/** Price before any discount of a stay billed as `days` started days. */
+/**
+ * Days billed for a stay, as the website counts them: every calendar day it touches, the
+ * drop-off and pick-up days included. Takes the local dates as "YYYY-MM-DD".
+ */
+export function calendarDays(arrivalDay: string, departureDay: string) {
+  const utc = (day: string) =>
+    Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)));
+  return Math.max(1, Math.round((utc(departureDay) - utc(arrivalDay)) / 86_400_000) + 1);
+}
+
+/** Price before any discount of a stay billed as `days` days. */
 export function listPriceBani(days: number, tariff: Tariff) {
   if (!Number.isInteger(days) || days < 1)
     throw new RangeError("A stay lasts at least one whole day.");
