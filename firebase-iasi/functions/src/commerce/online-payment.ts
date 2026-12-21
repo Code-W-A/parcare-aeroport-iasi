@@ -3,6 +3,7 @@ import { ApiError } from "../access";
 import { releaseOnlineHold, settleOnlinePayment } from "./service";
 import {
   constructStripeEvent,
+  stripeLiveMode,
   stripeGateway,
   type PaymentIntentView,
 } from "./stripe-client";
@@ -134,10 +135,13 @@ export async function handleStripeWebhook(raw: Buffer, signature: string) {
     amount: number;
     currency: string;
     livemode: boolean;
-    metadata?: { bookingId?: string };
+    metadata?: { bookingId?: string; project?: string };
   };
-  if (event.livemode || intent.livemode) return { received: true, ignored: true };
-  if (!intent.metadata?.bookingId) return { received: true, ignored: true };
+  // The Stripe account is shared: only this parking's payments, in the key's mode, count.
+  if (event.livemode !== stripeLiveMode() || intent.livemode !== stripeLiveMode())
+    return { received: true, ignored: true };
+  if (intent.metadata?.project !== "parcare-iasi" || !intent.metadata.bookingId)
+    return { received: true, ignored: true };
   return {
     received: true,
     ...(await settleOnlinePayment(

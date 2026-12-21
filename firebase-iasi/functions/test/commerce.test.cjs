@@ -1169,7 +1169,7 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
   assert.equal((await call("POST", `/v1/admin/bookings/${online.body.booking.id}/confirm`, staff, { expectedRevision: online.body.booking.revision })).status, 409);
   assert.equal((await call("POST", `/v1/admin/bookings/${online.body.booking.id}/payment-at-site`, staff, { expectedRevision: online.body.booking.revision })).status, 409);
   const piId = (await getFirestore().doc(`bookings/${online.body.booking.id}`).get()).get("stripePaymentIntentId");
-  async function webhook(bookingId, intentId, amount, eventId, signature) {
+  async function webhook(bookingId, intentId, amount, eventId, signature, project) {
     const payload = {
       id: eventId,
       object: "event",
@@ -1183,7 +1183,7 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
           currency: "ron",
           livemode: false,
           status: "succeeded",
-          metadata: { bookingId },
+          metadata: project === undefined ? { bookingId, project: "parcare-iasi" } : { bookingId, ...(project ? { project } : {}) },
         },
       },
     };
@@ -1202,6 +1202,14 @@ test("online checkout charges through Stripe; pay-at-parking never does", async 
   const mismatch = await webhook(online.body.booking.id, piId, online.body.booking.pricing.totalBani + 1, "evt_mismatch");
   assert.equal(mismatch.status, 200, JSON.stringify(mismatch.body));
   assert.equal(mismatch.body.ignored, true);
+  assert.equal((await getFirestore().doc(`bookings/${online.body.booking.id}`).get()).get("bookingStatus"), "pending_payment");
+  // The Stripe account is shared with another business: its payments are never settled here,
+  // even with a matching bookingId, and neither are live ones while the key is a test key.
+  for (const project of ["", "takeandeat"]) {
+    const foreign = await webhook(online.body.booking.id, piId, online.body.booking.pricing.totalBani, "evt_foreign_" + project, undefined, project);
+    assert.equal(foreign.status, 200, JSON.stringify(foreign.body));
+    assert.equal(foreign.body.ignored, true);
+  }
   assert.equal((await getFirestore().doc(`bookings/${online.body.booking.id}`).get()).get("bookingStatus"), "pending_payment");
   const paid = await webhook(online.body.booking.id, piId, online.body.booking.pricing.totalBani, "evt_ok");
   assert.equal(paid.status, 200, JSON.stringify(paid.body));

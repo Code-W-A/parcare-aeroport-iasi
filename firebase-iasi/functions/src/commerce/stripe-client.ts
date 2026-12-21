@@ -32,6 +32,22 @@ export function stripeSecret() {
   return process.env.IASI_STRIPE_SECRET_KEY || process.env.STRIPE_SECRET_KEY || "";
 }
 
+/**
+ * Whether the configured key is a live one (sk_live_ or a restricted rk_live_). Payments and
+ * events must be in the same mode as the key; anything else is ignored.
+ */
+export function stripeLiveMode() {
+  return /^(sk|rk)_live_/.test(stripeSecret());
+}
+
+/** The account is shared with other businesses: this labels the parking's payments. */
+export const PAYMENT_DESCRIPTION = "Parcare Aeroport Iasi";
+export const STATEMENT_SUFFIX = "PARCARE";
+
+function missing(error: unknown) {
+  return (error as { code?: string })?.code === "resource_missing";
+}
+
 export function stripeWebhookSecret() {
   return (
     process.env.IASI_STRIPE_WEBHOOK_SECRET || process.env.STRIPE_WEBHOOK_SECRET || ""
@@ -66,6 +82,8 @@ function liveGateway(): StripeGateway {
           amount: input.amount,
           currency: input.currency,
           metadata: input.metadata,
+          description: PAYMENT_DESCRIPTION,
+          statement_descriptor_suffix: STATEMENT_SUFFIX,
           automatic_payment_methods: { enabled: true },
         },
         { idempotencyKey: input.idempotencyKey },
@@ -73,10 +91,23 @@ function liveGateway(): StripeGateway {
       return view(intent);
     },
     async retrievePaymentIntent(id) {
-      return view(await stripe.paymentIntents.retrieve(id));
+      try {
+        return view(await stripe.paymentIntents.retrieve(id));
+      } catch (error) {
+        // A payment started before the switch between test and live keys does not exist for
+        // the new key: it can no longer be paid, so it counts as cancelled.
+        if (!missing(error)) throw error;
+        return { id, clientSecret: null, amount: 0, currency: "ron", status: "canceled", livemode: stripeLiveMode(), metadata: {} };
+      }
     },
     async cancelPaymentIntent(id) {
-      const intent = await stripe.paymentIntents.retrieve(id);
+      let intent: Stripe.PaymentIntent;
+      try {
+        intent = await stripe.paymentIntents.retrieve(id);
+      } catch (error) {
+        if (missing(error)) return;
+        throw error;
+      }
       if (intent.status === "canceled" || intent.status === "succeeded") return;
       await stripe.paymentIntents.cancel(id);
     },

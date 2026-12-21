@@ -44,6 +44,7 @@ import {
   reverseDay,
 } from "./free-days";
 import { billableAfterFreeDays, percentOfBani } from "../tariff";
+import { stripeLiveMode } from "./stripe-client";
 const db = () => getFirestore();
 export function assertNotDeleting(snapshot: FirebaseFirestore.DocumentSnapshot) {
   if (snapshot.get("deletionInProgress"))
@@ -1710,7 +1711,7 @@ export async function settleOnlinePayment(
     }
     const old = snap.data()!;
     const mismatch =
-      intent.livemode ||
+      intent.livemode !== stripeLiveMode() ||
       intent.currency !== "ron" ||
       intent.amount !== old.pricing?.totalBani ||
       old.paymentMethod !== "online" ||
