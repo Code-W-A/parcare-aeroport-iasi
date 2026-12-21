@@ -1827,35 +1827,34 @@ function BookingEditor({
                 </section>
               </div>
               {current.cancellationRequest && (
-                <div className="notice">
-                  Cerere de anulare{" "}
-                  {cancellationLabels[current.cancellationRequest.status]} ·{" "}
-                  {current.cancellationRequest.reason}
+                <div className="notice cancellation-request">
+                  <span>
+                    Cerere de anulare{" "}
+                    {cancellationLabels[current.cancellationRequest.status]} ·{" "}
+                    {current.cancellationRequest.reason}
+                  </span>
                   {current.cancellationRequest.status === "pending" && (
-                    <>
-                      <div className="actions">
-                        <button
-                          className="button danger"
-                          disabled={busy || !reason.trim()}
-                          onClick={() => void save("cancel")}
-                        >
-                          Aprobă anularea
-                        </button>
-                        <button
-                          className="button secondary"
-                          disabled={busy || !reason.trim()}
-                          onClick={() => void save("reject-cancellation")}
-                        >
-                          Respinge anularea
-                        </button>
-                      </div>
+                    <div className="actions">
                       {!reason.trim() && (
-                        <p className="cache-note">
-                          Completează motivul de mai jos ca să aprobi sau să
-                          respingi cererea.
-                        </p>
+                        <span className="cancellation-hint">
+                          Completează motivul de mai jos.
+                        </span>
                       )}
-                    </>
+                      <button
+                        className="button danger"
+                        disabled={busy || !reason.trim()}
+                        onClick={() => void save("cancel")}
+                      >
+                        Aprobă anularea
+                      </button>
+                      <button
+                        className="button secondary"
+                        disabled={busy || !reason.trim()}
+                        onClick={() => void save("reject-cancellation")}
+                      >
+                        Respinge anularea
+                      </button>
+                    </div>
                   )}
                 </div>
               )}

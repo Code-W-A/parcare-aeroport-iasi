@@ -121,6 +121,9 @@ dialog::backdrop { background: #17203980; }
 .details dd { font-weight: 650; overflow-wrap: anywhere; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .notice .actions { margin-top: 8px; }
+.notice.cancellation-request { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.notice.cancellation-request .actions { margin-top: 0; align-items: center; }
+.cancellation-hint { font-size: .82rem; color: var(--muted); }
 .mobile-only, .scrim { display: none; }
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 16px; }
 .login-card { display: grid; gap: 12px; padding: 28px; max-width: 440px; }
@@ -357,6 +360,8 @@ input[aria-invalid="true"] { border-color: #a02636; }
   .booking-view .booking-detail-grid { flex: 1; min-height: 0; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(260px, 0.9fr); align-items: stretch; }
   .booking-view .booking-activity { grid-column: auto; max-height: none; }
   .booking-view .booking-activity-scroll { max-height: none; }
+  /* A short window scrolls a card's own content instead of drawing it over the rows below. */
+  .booking-view .booking-info-panel:not(.booking-activity) { overflow-y: auto; }
 }
 .booking-timeline { margin: 0 0 0 8px; padding: 0 0 0 20px; list-style: none; border-left: 1px solid #c8d6e8; }
 .booking-timeline li { position: relative; padding: 0 0 12px; font-size: .82rem; }
