@@ -4,7 +4,9 @@ import {
   cleanDetails,
   billingOnly,
   emptyDetails,
+  staffOptionalFields,
   type CustomerDetails,
+  type DetailField,
 } from "../booking-details";
 import { createHash } from "node:crypto";
 import { Timestamp } from "firebase-admin/firestore";
@@ -89,11 +91,17 @@ const billingFields = {
     companyReg: z.string().trim().max(100),
     companyAddress: z.string().trim().max(300),
 };
-export const customerDetailsSchema = z
+// Staff may register a client who gave no email.
+const optionalEmail = z.string().trim().toLowerCase().max(254)
+  .refine((value) => !value || z.string().email().safeParse(value).success);
+const detailsSchema = <Email extends z.ZodType<string>>(
+  email: Email,
+  optional: readonly DetailField[] = [],
+) => z
   .object({
     firstName: z.string().trim().max(100),
     lastName: z.string().trim().max(100),
-    email: z.string().trim().email().max(254),
+    email,
     numberOfPersons: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     carModel: z.string().trim().max(100),
     carType: z.string().trim().max(100),
@@ -102,14 +110,16 @@ export const customerDetailsSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    for (const [key, message] of Object.entries(detailErrors(value)))
+    for (const [key, message] of Object.entries(detailErrors(value as CustomerDetails, optional)))
       ctx.addIssue({ code: "custom", path: [key], message });
   })
   .transform((value) => cleanDetails(value as CustomerDetails));
+export const customerDetailsSchema = detailsSchema(z.string().trim().email().max(254));
+export const staffDetailsSchema = detailsSchema(optionalEmail, staffOptionalFields);
 export const customerProfileSchema = z.object({
   firstName: z.string().trim().min(1).max(100),
   lastName: z.string().trim().min(1).max(100),
-  email: z.string().trim().toLowerCase().email().max(254),
+  email: optionalEmail,
   phone: phoneSchema,
   savedBilling: z.object(billingFields).strict(),
   cars: z.array(z.object({
@@ -133,7 +143,7 @@ export const customerProfileSchema = z.object({
     ctx.addIssue({ code: "custom", path: ["cars"], message: "Fiecare mașină trebuie să aibă un număr de înmatriculare unic." });
   if (!value.cars.some((item) => item.id === value.preferredCarId))
     ctx.addIssue({ code: "custom", path: ["preferredCarId"], message: "Selectează mașina preferată." });
-  for (const [field, message] of Object.entries(detailErrors(details)))
+  for (const [field, message] of Object.entries(detailErrors(details, staffOptionalFields)))
     ctx.addIssue({ code: "custom", path: [field], message });
 }).transform((value) => ({
   ...value,
@@ -152,7 +162,7 @@ export const inputSchema = periodSchema.extend({
   flight: z.string().trim().max(100).default(""),
 });
 export const staffInputSchema = inputSchema.extend({
-  customerDetails: customerDetailsSchema,
+  customerDetails: staffDetailsSchema,
 });
 export const revisionSchema = z.number().int().positive();
 export function localTime(date: Date) {

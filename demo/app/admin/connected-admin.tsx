@@ -4,7 +4,7 @@ import {
   CustomerDetailsForm,
   CustomerDetailsReadOnly,
 } from "./customer-details";
-import { emptyDetails, detailErrors } from "../../lib/booking-details";
+import { emptyDetails, detailErrors, staffOptionalFields } from "../../lib/booking-details";
 import { EditCustomerProfile } from "./customer-profile-form";
 import { loadCustomerProfileForEdit } from "./client-prefill";
 import { CustomerPicker } from "./customer-picker";
@@ -1423,8 +1423,8 @@ function BookingEditor({
       if ((action === "edit" || !current) && !validPlate(values.licensePlate)) throw new Error(plateError);
       const formatted = { ...values, licensePlate: formatPlate(values.licensePlate) };
       if (!current || action === "edit") {
-        if (!values.customerDetails) throw new Error("Completează datele clientului, inclusiv emailul.");
-        const message = Object.values(detailErrors(values.customerDetails))[0];
+        if (!values.customerDetails) throw new Error("Completează datele clientului.");
+        const message = Object.values(detailErrors(values.customerDetails, staffOptionalFields))[0];
         if (message) throw new Error(message);
       }
       if (!allowOverCapacity) {

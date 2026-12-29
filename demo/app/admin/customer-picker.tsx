@@ -33,13 +33,14 @@ export function CustomerPicker({
     if (saving) return;
     setSaving(true);
     setError("");
-    const email = input.email.trim().toLowerCase();
+    // Without an email, the phone finds the client again.
+    const term = input.email.trim().toLowerCase() || input.phone;
     try {
       const { customer, created } = await onRegister(input);
       if (created) invalidateAdmin(["/admin/customers"]);
       setRegistered(customer);
       setFeedback(created ? "Clientul a fost salvat." : "Există deja o fișă pentru acest client.");
-      setQuery(customer.email || email);
+      setQuery(customer.email || term);
       setAdding(false);
     } catch (e) {
       const field = e instanceof ApiFailure && Object.values(e.fields || {})[0];
@@ -47,7 +48,7 @@ export function CustomerPicker({
       if (e instanceof ApiFailure && e.status === 409) {
         setRegistered(null);
         setFeedback("");
-        setQuery(email);
+        setQuery(term);
         setAdding(false);
       }
     } finally {

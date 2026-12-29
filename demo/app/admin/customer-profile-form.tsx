@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 import { X } from "lucide-react";
-import { billingOnly, detailErrors, emptyDetails, type BillingDetails } from "../../lib/booking-details";
+import { billingOnly, detailErrors, emptyDetails, staffOptionalFields, type BillingDetails } from "../../lib/booking-details";
 import {
   BUCHAREST_SECTORS,
   ROMANIAN_COUNTIES,
@@ -47,6 +47,10 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
   const [invalid, setInvalid] = useState<string[]>([]);
   const formRef = useRef<HTMLFormElement>(null);
   const billing = values.savedBilling;
+  // The email identifies the app account, so a linked client keeps it.
+  const optional = initial && initial.profileRevision !== null
+    ? staffOptionalFields.filter((field) => field !== "email") : staffOptionalFields;
+  const isOptional = (field: string) => optional.some((item) => item === field);
 
   function setBilling(patch: Partial<BillingDetails>) {
     setValues((old) => ({ ...old, savedBilling: { ...old.savedBilling, ...patch } }));
@@ -76,7 +80,7 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
         firstName: values.firstName.trim(), lastName: values.lastName.trim(),
         carModel: firstCar.model.trim(), carType: firstCar.type.trim(),
       };
-      const errors = detailErrors(details);
+      const errors = detailErrors(details, optional);
       const invalidFields = Object.keys(errors);
       const phoneInvalid = !/^\+?[\d ()-]+$/.test(values.phone.trim()) || !/^\d{9,15}$/.test(values.phone.replace(/\D/g, ""));
       if (phoneInvalid) invalidFields.push("phone");
@@ -98,8 +102,11 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
       setError("");
       const input = { ...values, firstName: details.firstName, lastName: details.lastName,
         email: details.email.toLowerCase(), phone: values.phone.trim(), savedBilling: billingOnly(details), cars };
-      void confirm(initial ? "Salvează modificările clientului?" : "Adaugă clientul?", `${details.firstName} ${details.lastName} · ${cars.map((car) => car.plate).join(", ")}`)
-        .then((accepted) => { if (accepted) return onSave(input); });
+      const summary = `${details.firstName} ${details.lastName} · ${cars.map((car) => car.plate).join(", ")}`;
+      const question = input.email
+        ? confirm(initial ? "Salvează modificările clientului?" : "Adaugă clientul?", summary)
+        : confirm("Salvezi clientul fără email?", `${summary}. Dacă acest client își face cont în aplicație cu adresa lui de email, rezervările de aici nu îi vor fi asociate. Poți adăuga emailul mai târziu în fișa lui, dar înainte să își facă contul.`);
+      void question.then((accepted) => { if (accepted) return onSave(input); });
     }}>
       {error && <div className="customer-validation-toast" role="alert">{error}<button type="button" aria-label="Închide notificarea" onClick={() => setError("")}>×</button></div>}
       <fieldset disabled={busy}>
@@ -107,8 +114,8 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
         <div className="form-grid">
           {([["firstName", "Prenume", "text"], ["lastName", "Nume", "text"],
             ["phone", "Telefon", "tel"], ["email", "Email", "email"]] as const).map(([field, label, type]) => (
-            <label key={field}>{label}
-              <input required aria-invalid={invalid.includes(field)} type={type} value={values[field]} onChange={(event) => {
+            <label key={field}>{label}{isOptional(field) ? " (opțional)" : ""}
+              <input required={!isOptional(field)} aria-invalid={invalid.includes(field)} type={type} value={values[field]} onChange={(event) => {
                 const value = event.target.value;
                 setValues((old) => ({ ...old, [field]: value }));
               }} />
@@ -126,22 +133,22 @@ export function CustomerProfileForm({ initial, busy, onSave, onBack }: {
             </select>
           </label>
           {billingFields.map(([key, label]) => (
-            <label key={key}>{label}<input required={key !== "postalCode"} aria-invalid={invalid.includes(key)} value={billing[key]} onChange={(e) => setBilling({ [key]: e.target.value })} /></label>
+            <label key={key}>{label}{isOptional(key) || key === "postalCode" ? " (opțional)" : ""}<input required={!isOptional(key) && key !== "postalCode"} aria-invalid={invalid.includes(key)} value={billing[key]} onChange={(e) => setBilling({ [key]: e.target.value })} /></label>
           ))}
-          <label>Județ
-            <select aria-label="Județ" aria-invalid={invalid.includes("county")} required value={billing.county} onChange={(e) => setBilling({ county: e.target.value, city: "" })}>
+          <label>Județ (opțional)
+            <select aria-label="Județ (opțional)" aria-invalid={invalid.includes("county")} value={billing.county} onChange={(e) => setBilling({ county: e.target.value, city: "" })}>
               <option value="">Selectează județul</option>
               {ROMANIAN_COUNTIES.map((county) => <option key={county}>{county}</option>)}
             </select>
           </label>
           {isBucharestCounty(billing.county) ? (
-            <label>Sector
-              <select aria-label="Sector" aria-invalid={invalid.includes("city")} required value={billing.city} onChange={(e) => setBilling({ city: e.target.value })}>
+            <label>Sector (opțional)
+              <select aria-label="Sector (opțional)" aria-invalid={invalid.includes("city")} value={billing.city} onChange={(e) => setBilling({ city: e.target.value })}>
                 <option value="">Selectează sectorul</option>
                 {BUCHAREST_SECTORS.map((sector) => <option key={sector}>{sector}</option>)}
               </select>
             </label>
-          ) : <label>Localitate<input required aria-invalid={invalid.includes("city")} value={billing.city} onChange={(e) => setBilling({ city: e.target.value })} /></label>}
+          ) : <label>Localitate (opțional)<input aria-invalid={invalid.includes("city")} value={billing.city} onChange={(e) => setBilling({ city: e.target.value })} /></label>}
           {billing.billingType === "company" && companyFields.map(([key, label]) => (
             <label key={key}>{label}<input required aria-invalid={invalid.includes(key)} value={billing[key]} onChange={(e) => setBilling({ [key]: e.target.value })} /></label>
           ))}

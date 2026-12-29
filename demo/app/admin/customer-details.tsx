@@ -1,5 +1,5 @@
 "use client";
-import { detailFields, type CustomerDetails } from "../../lib/booking-details";
+import { detailFields, staffOptionalFields, type CustomerDetails } from "../../lib/booking-details";
 export function CustomerDetailsForm({
   value,
   onChange,
@@ -50,11 +50,10 @@ export function CustomerDetailsForm({
             <div key={key}>
               <label>
                 {label}
-                {key === "orderNotes" ? " (opțional)" : ""}
-                {key === "email" ? " *" : ""}
+                {key === "orderNotes" || staffOptionalFields.includes(key) ? " (opțional)" : ""}
                 <input
                   type={key === "email" ? "email" : "text"}
-                  required={key !== "orderNotes"}
+                  required={key !== "orderNotes" && !staffOptionalFields.includes(key)}
                   readOnly={key === "email" && emailReadOnly}
                   maxLength={max}
                   value={value[key]}

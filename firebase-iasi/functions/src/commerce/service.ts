@@ -26,7 +26,7 @@ import type {
 import {
   assertRevision,
   customerProfileSchema,
-  customerDetailsSchema,
+  staffDetailsSchema,
   bookingDto,
   defaultConfig,
   emptyCustomer,
@@ -359,14 +359,18 @@ export async function registerCustomer(
       return seen.get("result") as { customer: LoyaltyRecord; created: boolean };
     }
     const [guest, matches] = await Promise.all([
-      matchingGuest(tx, input.email),
-      tx.get(db().collection("customers").where("email", "==", input.email).limit(2)),
+      // Clients without an email have nothing in common: never match them to each other.
+      input.email ? matchingGuest(tx, input.email) : null,
+      input.email
+        ? tx.get(db().collection("customers").where("email", "==", input.email).limit(2))
+        : null,
     ]);
     if (guest) assertNotDeleting(guest);
     const owned = guest ? await ownedCustomer(tx, guest.id) : undefined;
-    if (matches.size > 1 || (owned && matches.size === 1 && matches.docs[0].id !== owned.id))
+    const sameEmail = matches?.docs || [];
+    if (sameEmail.length > 1 || (owned && sameEmail.length === 1 && sameEmail[0].id !== owned.id))
       throw new ApiError(409, "CONFLICT", "Există mai multe fișe pentru acest email. Alege clientul din rezultate.");
-    const existing = owned || matches.docs[0];
+    const existing = owned || sameEmail[0];
     if (existing) {
       assertNotDeleting(existing);
       const { searchPrefixes, profile, ...data } = existing.data()!;
@@ -438,8 +442,10 @@ export async function updateCustomerProfile(
     const ownerUid = customer.get("ownerUid") as string | null;
     const ownerRef = ownerUid ? db().doc(`users/${ownerUid}`) : null;
     const owner = ownerRef ? await tx.get(ownerRef) : null;
+    if (ownerUid && !input.email)
+      throw new ApiError(400, "VALIDATION_ERROR", "Clientul are cont în aplicație. Emailul lui nu poate fi șters.");
     const identityRef = (email: string) => db().doc(`emailIdentities/${hashEmail(email)}`);
-    if (input.email !== current.email || input.email !== customer.get("email")) {
+    if (input.email && (input.email !== current.email || input.email !== customer.get("email"))) {
       const [index, matches, users, previousIndex] = await Promise.all([
         tx.get(identityRef(input.email)),
         tx.get(db().collection("customers").where("email", "==", input.email).limit(2)),
@@ -658,7 +664,7 @@ export async function createBooking(
       const car = client.cars.find((item) => item.id === input.savedCarId);
       if (!car || plateKey(car.plate) !== plateKey(input.licensePlate))
         throw new ApiError(409, "CONFLICT", "Alege o mașină salvată în fișa clientului.");
-      const details = customerDetailsSchema.parse(cleanDetails({
+      const details = staffDetailsSchema.parse(cleanDetails({
         ...emptyDetails("", client.email, client.savedBilling),
         firstName: client.firstName,
         lastName: client.lastName,

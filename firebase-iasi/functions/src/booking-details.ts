@@ -41,6 +41,8 @@ export const detailFields = [
   ["orderNotes", "Observații", "notes", 1000],
 ] as const;
 export type DetailField = (typeof detailFields)[number][0] | "numberOfPersons";
+/** Details that staff may leave empty in the admin; the app still asks its guests for them. */
+export const staffOptionalFields: readonly DetailField[] = ["email", "address", "county", "city"];
 export function emptyDetails(
   name = "",
   email = "",
@@ -68,25 +70,34 @@ export function emptyDetails(
     ...billing,
   };
 }
+/** Fields listed in `optional` may be empty; once filled in, they follow the usual rules. */
 export function detailErrors(
   d: CustomerDetails,
+  optional: readonly DetailField[] = [],
 ): Partial<Record<DetailField, string>> {
   const errors: Partial<Record<DetailField, string>> = {};
+  const skip = (key: "email" | "county" | "city") =>
+    optional.includes(key) && !d[key]?.trim();
   for (const [key, label, section, max] of detailFields) {
     if (section === "company" && d.billingType !== "company") continue;
-    if (key !== "orderNotes" && !d[key]?.trim())
+    if (key !== "orderNotes" && !optional.includes(key) && !d[key]?.trim())
       errors[key] = `Completează ${label.toLowerCase()}.`;
     else if ((d[key]?.length || 0) > max)
       errors[key] = `Maximum ${max} caractere.`;
   }
   if (`${d.firstName} ${d.lastName}`.trim().length > 100)
     errors.firstName = "Numele complet poate avea maximum 100 de caractere.";
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email))
+  if (!skip("email") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email))
     errors.email = "Introdu un email valid.";
   if (!Number.isSafeInteger(d.numberOfPersons) || d.numberOfPersons < 1)
     errors.numberOfPersons = "Introdu un număr întreg pozitiv.";
-  if (!isValidCounty(d.county)) errors.county = "Selectează un județ valid.";
-  if (isBucharestCounty(d.county) && !isValidBucharestSector(d.city))
+  if (!skip("county") && !isValidCounty(d.county))
+    errors.county = "Selectează un județ valid.";
+  if (
+    !skip("city") &&
+    isBucharestCounty(d.county) &&
+    !isValidBucharestSector(d.city)
+  )
     errors.city = "Selectează un sector valid din București.";
   return errors;
 }

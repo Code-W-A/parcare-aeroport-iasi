@@ -1348,7 +1348,7 @@ test("admin can confirm a stay that fills every day, guests cannot", async () =>
   await settings.update({ capacity: 100 });
 });
 
-test("manual bookings require an email, reuse the client and the same email claims the app profile", async () => {
+test("manual bookings require client details, reuse the client and the same email claims the app profile", async () => {
   const rejected = await call("POST", "/v1/admin/bookings", staff, {
     ...input,
     customerId: "missing",
@@ -1481,6 +1481,90 @@ test("manual bookings require an email, reuse the client and the same email clai
   });
   assert.equal(requested.status, 200, JSON.stringify(requested.body));
   assert.equal(requested.body.booking.customerId, created.body.booking.customerId);
+});
+
+test("staff may leave email, address, county and city empty; the app still requires them", async () => {
+  const db = getFirestore();
+  const blank = { email: "", address: "", county: "", city: "" };
+  const details = { ...staffDetails("Ion Fără Email"), ...blank };
+  const contact = customerInput(details, "0700555111", ["IS 61 ION"]);
+  const register = (body) => call("POST", "/v1/admin/customers", operator, body);
+  const first = await register(contact);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.created, true);
+  assert.equal(first.body.customer.email, "");
+  const second = await register({ ...customerInput(details, "0700555222", ["IS 62 ION"]), email: "  ", firstName: "Vasile" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.equal(second.body.created, true);
+  assert.notEqual(second.body.customer.id, first.body.customer.id);
+  const customerId = first.body.customer.id;
+  const customerPath = `/v1/admin/customers/${customerId}`;
+  const load = async () => (await call("GET", customerPath, staff)).body.profile;
+  const loaded = await load();
+  assert.equal(loaded.complete, true);
+  assert.equal(loaded.profileRevision, null);
+  const byPhone = await call("GET", "/v1/admin/customer-lookup?search=0700555111", staff);
+  assert.ok(byPhone.body.items.some((item) => item.id === customerId));
+
+  for (const patch of [{ email: "invalid" }, { firstName: "" }, { phone: "" },
+    { savedBilling: { ...contact.savedBilling, county: "invalid" } },
+    { savedBilling: { ...contact.savedBilling, county: "București", city: "Sector 8" } },
+    { savedBilling: { ...contact.savedBilling, country: "" } },
+    { savedBilling: { ...contact.savedBilling, billingType: "company" } }])
+    assert.equal((await register({ ...contact, ...patch })).status, 400, JSON.stringify(patch));
+
+  const times = { arrival: day(260) + "T10:00", departure: day(261) + "T10:00" };
+  const created = await call("POST", "/v1/admin/bookings", staff, {
+    ...input, ...times, customerId, licensePlate: "IS 61 ION", savedCarId: contact.cars[0].id,
+    customerDetails: details,
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  for (const field of Object.keys(blank)) assert.equal(created.body.booking.customerDetails[field], "", field);
+  const edited = await call("PATCH", "/v1/admin/bookings/" + created.body.booking.id, staff, {
+    expectedRevision: created.body.booking.revision,
+    details: { ...input, ...times, licensePlate: "IS 61 ION", flight: "RO 702", customerDetails: details },
+  });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.booking.flight, "RO 702");
+
+  // Two clients without an email can both be edited, and nothing is indexed for the empty email.
+  const save = async (change) => {
+    const { customerRevision, profileRevision, complete, ...current } = await load();
+    return call("PATCH", customerPath, staff, { details: { ...current, ...change }, customerRevision, profileRevision });
+  };
+  const renamed = await save({ lastName: "Popa" });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  const emptyIdentity = require("node:crypto").createHash("sha256").update("").digest("hex");
+  assert.equal((await db.doc(`emailIdentities/${emptyIdentity}`).get()).exists, false);
+
+  // An email added before the client opens an app account still links the bookings.
+  const email = "ion-later@example.com";
+  const withEmail = await save({ email });
+  assert.equal(withEmail.status, 200, JSON.stringify(withEmail.body));
+  const owner = await guestOf(email);
+  const mine = await call("GET", "/v1/bookings?tab=upcoming", owner);
+  assert.ok(mine.body.items.some((item) => item.id === created.body.booking.id));
+  const linked = await save({ email: "" });
+  assert.equal(linked.status, 400, JSON.stringify(linked.body));
+  assert.equal((await load()).email, email);
+  // The other fields stay optional for a linked client.
+  assert.equal((await save({ lastName: "Ionescu" })).status, 200);
+
+  const quote = (await call("POST", "/v1/quotes", owner, {
+    arrival: day(262) + "T10:00", departure: day(263) + "T10:00", applyBenefit: false,
+  })).body.quote;
+  const request = (patch) => call("POST", "/v1/bookings/requests", owner, {
+    ...input, licensePlate: "IS 63 ION", arrival: quote.arrival, departure: quote.departure,
+    customerDetails: { ...staffDetails("Ion Ionescu", email), ...patch },
+    configRevision: quote.configRevision, benefitRevision: quote.benefitRevision, expiresAt: quote.expiresAt,
+  });
+  for (const field of Object.keys(blank))
+    assert.equal((await request({ [field]: "" })).status, 400, field);
+  const me = (await call("GET", "/v1/me", owner)).body.profile;
+  assert.equal((await call("PATCH", "/v1/me", owner, {
+    savedBilling: contact.savedBilling, expectedRevision: me.revision,
+  })).status, 400);
+  assert.equal((await request({})).status, 200);
 });
 
 test("administrator can permanently delete a booking and resume a mobile customer cascade", async () => {
