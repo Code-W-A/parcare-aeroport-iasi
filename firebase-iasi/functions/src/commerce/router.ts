@@ -4,7 +4,7 @@ import express from "express";
 import { zeroFreeDays } from "./free-days";
 import { getFirestore } from "firebase-admin/firestore";
 import { z } from "zod";
-import { ApiError, assertGuest, staffSession } from "../access";
+import { ApiError, assertGuest, assertIntegration, staffSession } from "../access";
 import {
   configSchema,
   emptyCustomer,
@@ -20,6 +20,7 @@ import {
 } from "./domain";
 import { beginOnlinePayment, expireOnlineHolds, onlinePaymentView } from "./online-payment";
 import { paymentsConfigured } from "./stripe-client";
+import { saveWebsiteOrder, websiteOrderSchema } from "./website";
 import { deleteBooking, deleteCustomer, previewBookingDeletion, previewCustomerDeletion } from "./deletion-preview";
 import {
   availability,
@@ -92,6 +93,10 @@ export function commerceRouter() {
       res.json(await previewCustomerDeletion(id(req.params.id)));
     }),
   );
+  router.post("/integrations/website/bookings", route(async (req, res) => {
+    assertIntegration(req);
+    res.json(await saveWebsiteOrder(websiteOrderSchema.parse(req.body)));
+  }));
   router.get("/mobile-update", route(async (_req, res) => {
     res.set("Cache-Control", "no-store");
     res.json({ policy: await getMobileUpdate() });

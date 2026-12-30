@@ -124,6 +124,8 @@ export type BookingRecord = BookingInput & {
   ownerUid: string | null;
   customerId: string;
   source: "app" | "manual" | "website";
+  /** Number of the WooCommerce order behind a website booking. */
+  websiteOrder?: string;
   cancellationRequest?: { status: "pending" | "approved" | "rejected"; reason: string; response?: string };
   bookingStatus: BookingStatus;
   paymentStatus: PaymentStatus;
@@ -140,6 +142,40 @@ export type BookingRecord = BookingInput & {
   revision: number;
   paidAmountBani: number;
   priceDifferenceBani: number;
+};
+/** What the Next.js webhook reads from a WooCommerce order of the public site. */
+export type WebsiteBooking = {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+  licensePlate: string;
+  numberOfPersons: number;
+  /** Bucharest wall time, YYYY-MM-DDTHH:mm. */
+  arrival: string;
+  departure: string;
+  address: string;
+  country: string;
+  city: string;
+  postalCode: string;
+  notes: string;
+  paymentMethod: "online" | "at_parking";
+  paid: boolean;
+  /** What the site charged; never recalculated with our tariff. */
+  totalBani: number;
+};
+export type WebsiteOrder = {
+  orderId: string;
+  orderNumber: string;
+  modifiedAt: string;
+  state: "active" | "cancelled";
+  /** Why it was cancelled, or why the booking cannot be read and needs a person. */
+  reason: string;
+  booking: WebsiteBooking | null;
+};
+export type WebsiteOrderResult = {
+  result: "created" | "cancelled" | "unchanged" | "attention" | "ignored";
+  code?: string;
 };
 export type FreeDayState = { points: number; progress: number; available: number; reserved: number; debt: number };
 export type LoyaltyRecord = {

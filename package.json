@@ -13,6 +13,7 @@
     "test-lpr": "node scripts/test-metrici-lpr.js",
     "test-lpr-minimal": "node scripts/test-minimal-lpr.js",
     "test-lpr-prod": "LPR_ENDPOINT=metrici-lpr node scripts/test-metrici-lpr.js",
+    "test:woocommerce": "node --test demo/test/woocommerce.test.mjs",
     "foundation:build": "npm --prefix firebase-iasi/functions run build",
     "foundation:emulators": "npm run foundation:build && node firebase-iasi/scripts/emulators.cjs",
     "foundation:test": "npm run foundation:build && node firebase-iasi/scripts/emulators.cjs test",

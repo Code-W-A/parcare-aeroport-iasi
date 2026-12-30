@@ -70,7 +70,7 @@ export function commandRef(
     );
   return db().doc(`idempotency/${hash([actor, scope, key])}`);
 }
-async function ownedCustomer(tx: Transaction, uid: string) {
+export async function ownedCustomer(tx: Transaction, uid: string) {
   const canonical = await tx.get(db().doc(`customers/guest_${uid}`));
   if (canonical.exists) {
     if (canonical.get("ownerUid") !== uid)
@@ -226,7 +226,7 @@ export async function saveConfig(
   });
 }
 // Read notification metadata before any writes; deterministic IDs make retries harmless.
-async function prepareNotices(
+export async function prepareNotices(
   tx: Transaction,
   ownerUid: string | null,
   includeStaff: boolean,
@@ -490,7 +490,7 @@ function hashEmail(email: string) {
   return createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
 }
 
-function scheduleReminders(
+export function scheduleReminders(
   tx: Transaction,
   id: string,
   b: FirebaseFirestore.DocumentData,
@@ -517,7 +517,7 @@ function scheduleReminders(
   }
 }
 const HOLD_MS = 15 * 60_000;
-function awardOnlineStay(
+export function awardOnlineStay(
   booking: FirebaseFirestore.DocumentData,
   customer: LoyaltyRecord,
   config: BookingConfig,

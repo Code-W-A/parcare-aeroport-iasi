@@ -1061,11 +1061,13 @@ export function ConnectedAdmin({
                           `/admin/notifications/${n.id}/read`,
                           "POST",
                         );
+                        invalidateAdmin(["/notifications"]);
+                        // A site order that could not be imported has no booking to open.
+                        if (!n.bookingId) return;
                         const result = await staffRequest<{
                           booking: BookingRecord;
                         }>(`/admin/bookings/${n.bookingId}`);
                         setSelection(result.booking);
-                        invalidateAdmin(["/notifications"]);
                       })
                     }
                   >
@@ -1800,6 +1802,7 @@ function BookingEditor({
                   ["Persoane transfer", current.customerDetails?.numberOfPersons], ["Localitate / sector", current.customerDetails?.city],
                   ["Sosire programată", bookingDate(current.arrival)], ["Plecare programată", bookingDate(current.departure)],
                   ["Zbor", current.flight], ["Observații", current.customerDetails?.orderNotes],
+                  ...(current.websiteOrder ? [["Comandă site", `#${current.websiteOrder}`]] : []),
                   ...(current.arrivedAt ? [["Sosire efectivă", bookingDate(localTime(new Date(current.arrivedAt)))]] : []),
                   ...(current.departedAt ? [["Plecare efectivă", bookingDate(localTime(new Date(current.departedAt)))]] : []),
                 ]} />

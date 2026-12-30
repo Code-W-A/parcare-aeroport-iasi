@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import { getAuth, type DecodedIdToken } from "firebase-admin/auth";
 import { getFirestore } from "firebase-admin/firestore";
@@ -59,6 +59,16 @@ export async function assertGuest(req: Request): Promise<GuestIdentity> {
       "Sesiunea a expirat. Reia autentificarea.",
     );
   return { uid, email: profile.get("email") || "" };
+}
+/** Server-to-server calls of the website integration, made only by our Next.js webhook. */
+export function assertIntegration(req: Request) {
+  const expected = process.env.IASI_INTEGRATION_KEY || "";
+  if (!expected)
+    throw new ApiError(503, "UNAVAILABLE", "Integrarea cu site-ul nu este configurată.");
+  const presented = presentedAuthorization(req).match(/^Integration (\S+)$/i)?.[1] || "";
+  const digest = (value: string) => createHash("sha256").update(value).digest();
+  if (!timingSafeEqual(digest(presented), digest(expected)))
+    throw new ApiError(401, "UNAUTHENTICATED", "Cheia integrării nu este validă.");
 }
 export async function staffSession(req: Request): Promise<StaffSession> {
   const presented = presentedAuthorization(req);
