@@ -717,7 +717,7 @@ export function commerceRouter() {
               [
                 m.code,
                 m.kind === "arrival" ? "Sosire" : "Plecare",
-                m.scheduledLocal,
+                m.estimated ? `${m.scheduledLocal.slice(0, 10)} (oră neconfirmată)` : m.scheduledLocal,
                 m.actualAt,
                 m.name,
                 m.phone,

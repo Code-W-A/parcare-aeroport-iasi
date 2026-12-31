@@ -33,6 +33,7 @@ import type {
   ReportMovement,
   StaffSession,
 } from "../../lib/foundation-contracts";
+import { isEstimated, lateAfter, shownTime, type StayKind } from "../../lib/stay-times";
 import { currency, localTime, searchHint, shiftDay } from "./data";
 import { useModal } from "./booking-dialog";
 import { useToast } from "./toast";
@@ -99,6 +100,7 @@ const activityLabels: Record<string, string> = {
   arrive: "Sosire confirmată",
   depart: "Plecare confirmată",
   "payment-at-site": "Plată înregistrată la locație",
+  "payment-online": "Plată online înregistrată",
   "online-payment": "Plată online înregistrată",
   "online-expired": "Plată online expirată",
   "cancellation-request": "Cerere de anulare",
@@ -112,6 +114,13 @@ const label = (b: BookingRecord) =>
       ? movementLabels[b.movementStatus]
       : bookingLabels[b.bookingStatus];
 const when = (s: string | null) => (s ? s.replace("T", " · ") : "—");
+const stayWhen = (b: BookingRecord, kind: StayKind) => when(shownTime(b, kind));
+/** What the operator needs next to a day without an agreed hour. */
+const hourNote = (b: BookingRecord, kind: StayKind) => {
+  if (!isEstimated(b, kind)) return "";
+  const flight = kind === "arrival" ? b.flightHours?.takeoff : b.flightHours?.landing;
+  return ["Oră neconfirmată", flight && `${kind === "arrival" ? "Decolare" : "Aterizare"} ${flight}`].filter(Boolean).join(" · ");
+};
 const confirmedCount = (n: number) => (n === 1 ? "1 rezervare confirmată" : `${n} rezervări confirmate`);
 const savedMessages: Record<string, string> = {
   create: "Rezervarea a fost creată.",
@@ -575,6 +584,7 @@ export function ConnectedAdmin({
               {!live.ready && <p>Se încarcă programul…</p>}
               <div className="columns">
                 {(["arrival", "departure", "parked"] as const).map((kind) => {
+                  const movement = kind === "arrival" ? "arrival" : "departure";
                   const rows = merge(
                     operationalPages[kind] || [],
                     live.rows[kind] || [],
@@ -596,9 +606,9 @@ export function ConnectedAdmin({
                     section === "alerts"
                       ? valid.filter(
                           (b) =>
-                            (kind === "arrival" ? b.arrival : b.departure) <
-                              now ||
+                            lateAfter(b, movement) < now ||
                             (kind === "departure" &&
+                              !b.departureEstimated &&
                               Date.parse(b.departureAt) - Date.now() <
                                 30 * 60_000),
                         )
@@ -623,9 +633,7 @@ export function ConnectedAdmin({
                               onClick={() => setSelection(b)}
                             >
                               <span>
-                                {when(
-                                  kind === "arrival" ? b.arrival : b.departure,
-                                )}
+                                {stayWhen(b, movement)}
                               </span>
                               <span className="row-client">
                                 <strong>{b.name}</strong>
@@ -634,11 +642,10 @@ export function ConnectedAdmin({
                                   {b.customerDetails?.numberOfPersons ??
                                     "Nespecificat"}
                                 </span>
-                                {(kind === "arrival"
-                                  ? b.arrival
-                                  : b.departure) < now && (
+                                {hourNote(b, movement) && <small>{hourNote(b, movement)}</small>}
+                                {lateAfter(b, movement) < now && (
                                   <small className="late-label">
-                                    De verificat · ora programată a trecut
+                                    De verificat · {isEstimated(b, movement) ? "ziua" : "ora"} programată a trecut
                                   </small>
                                 )}
                               </span>
@@ -873,7 +880,7 @@ export function ConnectedAdmin({
                     {reportPages.map((m) => (
                       <tr key={m.id}>
                         <td>{m.kind === "arrival" ? "Sosire" : "Plecare"}</td>
-                        <td>{when(m.scheduledLocal)}</td>
+                        <td>{m.estimated ? <>{m.scheduledLocal.slice(0, 10)}<small>Oră neconfirmată</small></> : when(m.scheduledLocal)}</td>
                         <td>
                           {m.actualAt ? when(localTime(new Date(m.actualAt))) : "—"}
                         </td>
@@ -1239,8 +1246,9 @@ function BookingTable({
                   </small>
                 </td>
                 <td data-label="Sosire / Plecare">
-                  {when(b.arrival)}
-                  <small>{when(b.departure)}</small>
+                  {stayWhen(b, "arrival")}
+                  <small>{stayWhen(b, "departure")}</small>
+                  {(isEstimated(b, "arrival") || isEstimated(b, "departure")) && <small>Oră neconfirmată</small>}
                 </td>
                 <td data-label="Stare">
                   <span className="pill" data-state={label(b)}>
@@ -1671,7 +1679,7 @@ function BookingEditor({
                       !!current || !["licensePlate", "name", "phone"].includes(key),
                   )
                   .map(([key, label, type]) => (
-                  <label key={key}>
+                  <label key={key} style={{ alignSelf: "start" }}>
                     {label}
                     <input
                       id={`booking-field-${key}`}
@@ -1688,6 +1696,9 @@ function BookingEditor({
                         setValues({ ...values, [key]: key === "licensePlate" ? plateInput(e.target.value) : e.target.value })
                       }
                     />
+                    {current && (key === "arrival" || key === "departure") && isEstimated(current, key) &&
+                      values[key].slice(11) === current[key].slice(11) &&
+                      <small>Oră neconfirmată, pusă doar pentru ocupare. Scrie ora stabilită cu clientul.</small>}
                     {invalidField === key && error ? <span id="booking-field-error" className="field-error">{error}</span> : null}
                   </label>
                 ))}
@@ -1695,6 +1706,7 @@ function BookingEditor({
               <p className="cache-note">
                 Orele sunt ale parcării (Europe/Bucharest). Totalul este calculat
                 pe server din tarifele configurate.
+                {current?.source === "website" && " Pentru rezervarea de pe site, totalul se păstrează cât timp zilele rămân aceleași."}
               </p>
               {(!current || current.paymentStatus === "unpaid") && (
                 <label>
@@ -1788,8 +1800,8 @@ function BookingEditor({
           current && (
             <>
               <div className="booking-summary">
-                <SummaryCard icon={<CalendarDays />} title="Sosire programată" value={bookingDate(current.arrival)} />
-                <SummaryCard icon={<CalendarDays />} title="Plecare programată" value={bookingDate(current.departure)} />
+                <SummaryCard icon={<CalendarDays />} title="Sosire programată" value={bookingDate(shownTime(current, "arrival"))} detail={hourNote(current, "arrival")} />
+                <SummaryCard icon={<CalendarDays />} title="Plecare programată" value={bookingDate(shownTime(current, "departure"))} detail={hourNote(current, "departure")} />
                 <SummaryCard icon={<CarFront />} title="Autovehicul" value={current.licensePlate || "—"} detail={[current.customerDetails?.carModel, current.customerDetails?.carType].filter(Boolean).join(" · ")} />
                 <SummaryCard icon={<CreditCard />} title="Plată" value={currency.format(current.pricing.totalBani / 100)} detail={current.paymentMethod === "online" ? "Plată online" : current.paymentMethod === "at_parking" ? "Plată la parcare" : "Metodă nespecificată"} payment={current.loyaltyV2 && current.pricing.totalBani === 0 && ["reserved", "consumed"].includes(current.loyaltyV2.freeDay) ? "Acoperită prin fidelitate" : paymentLabels[current.paymentStatus]} />
               </div>
@@ -1800,7 +1812,8 @@ function BookingEditor({
                 ]} />
                 <BookingPanel title="Detalii rezervare" icon={<CalendarDays />} rows={[
                   ["Persoane transfer", current.customerDetails?.numberOfPersons], ["Localitate / sector", current.customerDetails?.city],
-                  ["Sosire programată", bookingDate(current.arrival)], ["Plecare programată", bookingDate(current.departure)],
+                  ["Sosire programată", bookingDate(shownTime(current, "arrival"))], ["Plecare programată", bookingDate(shownTime(current, "departure"))],
+                  ...(current.flightHours ? [["Decolare (scrisă de client)", current.flightHours.takeoff], ["Aterizare (scrisă de client)", current.flightHours.landing]] : []),
                   ["Zbor", current.flight], ["Observații", current.customerDetails?.orderNotes],
                   ...(current.websiteOrder ? [["Comandă site", `#${current.websiteOrder}`]] : []),
                   ...(current.arrivedAt ? [["Sosire efectivă", bookingDate(localTime(new Date(current.arrivedAt)))]] : []),

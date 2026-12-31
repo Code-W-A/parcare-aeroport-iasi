@@ -1,4 +1,5 @@
 import type { BillingDetails, CustomerDetails } from "./booking-details";
+import type { StayTimes } from "./stay-times";
 /** Stage 1 API contract. Money, bookings and loyalty mutations arrive in stage 2. */
 export type SavedCar = { id: string; plate: string; model: string; type: string };
 export type GuestProfile = {
@@ -116,7 +117,7 @@ export type BookingInput = {
   arrival: string;
   departure: string;
 };
-export type BookingRecord = BookingInput & {
+export type BookingRecord = BookingInput & Pick<StayTimes, "arrivalEstimated" | "departureEstimated"> & {
   loyaltyV2?: { enabled: boolean; threshold: number; freeDay: "none" | "reserved" | "consumed" | "returned"; freeDaysApplied?: number; awarded: boolean; reversed: boolean; methodDiscount: number };
   id: string;
   code: string;
@@ -125,6 +126,8 @@ export type BookingRecord = BookingInput & {
   source: "app" | "manual" | "website";
   /** Number of the WooCommerce order behind a website booking. */
   websiteOrder?: string;
+  /** Take-off and landing as the client typed them on the site; not the hours at the car park. */
+  flightHours?: { takeoff: string; landing: string };
   cancellationRequest?: { status: "pending" | "approved" | "rejected"; reason: string; response?: string };
   bookingStatus: BookingStatus;
   paymentStatus: PaymentStatus;
@@ -150,9 +153,12 @@ export type WebsiteBooking = {
   phone: string;
   licensePlate: string;
   numberOfPersons: number;
-  /** Bucharest wall time, YYYY-MM-DDTHH:mm. */
-  arrival: string;
-  departure: string;
+  /** Calendar days in Iași, YYYY-MM-DD. The site asks for no hours at the car park. */
+  arrivalDay: string;
+  departureDay: string;
+  /** Flight hours exactly as typed. */
+  takeoff: string;
+  landing: string;
   address: string;
   country: string;
   city: string;
@@ -162,6 +168,8 @@ export type WebsiteBooking = {
   paid: boolean;
   /** What the site charged; never recalculated with our tariff. */
   totalBani: number;
+  /** Partial refunds made on the site; a full refund cancels the order. */
+  refundedBani: number;
 };
 export type WebsiteOrder = {
   orderId: string;
@@ -173,7 +181,7 @@ export type WebsiteOrder = {
   booking: WebsiteBooking | null;
 };
 export type WebsiteOrderResult = {
-  result: "created" | "cancelled" | "unchanged" | "attention" | "ignored";
+  result: "created" | "updated" | "cancelled" | "unchanged" | "attention" | "ignored";
   code?: string;
 };
 export type FreeDayState = { points: number; progress: number; available: number; reserved: number; debt: number };
@@ -214,6 +222,8 @@ export type ReportMovement = {
   kind: "arrival" | "departure";
   scheduledAt: string;
   scheduledLocal: string;
+  /** The scheduled hour is technical: only the day is known. */
+  estimated?: boolean;
   actualAt: string | null;
   name: string;
   phone: string;

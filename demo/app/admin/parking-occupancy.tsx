@@ -10,7 +10,7 @@ import { DeleteRecord } from "./delete-record";
 
 type OccupiedBooking = Pick<
   BookingRecord,
-  "id" | "licensePlate" | "code" | "source" | "paymentStatus" | "arrivedAt"
+  "id" | "licensePlate" | "code" | "source" | "paymentStatus" | "arrivedAt" | "arrivalEstimated" | "departureEstimated"
 > & { departureAt: string | null; arrivalAt?: string | null; bookingStatus?: BookingRecord["bookingStatus"] };
 type Occupancy = {
   items: OccupiedBooking[];
@@ -44,6 +44,10 @@ const percent = new Intl.NumberFormat("ro-RO", {
   style: "percent",
   maximumFractionDigits: 1,
 });
+const dayOnly = new Intl.DateTimeFormat("ro-RO", { dateStyle: "short", timeZone: "Europe/Bucharest" });
+/** The hour is shown only when it was agreed; site bookings have just the day. */
+const scheduled = (value: string | null | undefined, estimated?: boolean) =>
+  value && estimated ? <>{dayOnly.format(Date.parse(value))}<small>Oră neconfirmată</small></> : formatDate(value ?? null);
 const formatDate = (value: string | null) => {
   const timestamp = value ? Date.parse(value) : NaN;
   return Number.isFinite(timestamp) ? dateTime.format(timestamp) : "—";
@@ -223,8 +227,8 @@ export function ParkingOccupancy({
                         <td>{sourceLabels[row.source] ?? "—"}</td>
                         <td>{paymentLabels[row.paymentStatus] ?? "—"}</td>
                         {mode === "forecast" && <td>{row.bookingStatus ? bookingLabels[row.bookingStatus] : "—"}</td>}
-                        <td>{formatDate(mode === "forecast" ? row.arrivalAt ?? null : row.arrivedAt)}</td>
-                        <td>{formatDate(row.departureAt)}</td>
+                        <td>{mode === "forecast" ? scheduled(row.arrivalAt, row.arrivalEstimated) : formatDate(row.arrivedAt)}</td>
+                        <td>{scheduled(row.departureAt, row.departureEstimated)}</td>
                         {onDelete && <td className="booking-action"><DeleteRecord resource="bookings" id={row.id}
                           label={`${row.code} · ${row.licensePlate}`} disabled={false} onDeleted={onDelete} iconOnly /></td>}
                       </tr>

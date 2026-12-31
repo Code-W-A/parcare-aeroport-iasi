@@ -309,7 +309,7 @@ export async function parkingOccupancy() {
       .collection("bookings")
       .where("bookingStatus", "==", "confirmed")
       .where("movementStatus", "==", "parked")
-      .select("licensePlate", "code", "source", "paymentStatus", "arrivedAt", "departureAt")
+      .select("licensePlate", "code", "source", "paymentStatus", "arrivedAt", "departureAt", "departureEstimated")
       .get(),
     getConfig(),
   ]);
@@ -324,6 +324,7 @@ export async function parkingOccupancy() {
       paymentStatus: data.paymentStatus,
       arrivedAt: iso(data.arrivedAt),
       departureAt: iso(data.departureAt),
+      ...(data.departureEstimated ? { departureEstimated: true } : {}),
     };
   });
   items.sort((a, b) =>
@@ -366,6 +367,8 @@ export async function parkingForecast(p: Params) {
       bookingStatus: data.bookingStatus,
       arrivalAt: iso(data.arrivalAt),
       departureAt: iso(data.departureAt),
+      ...(data.arrivalEstimated ? { arrivalEstimated: true } : {}),
+      ...(data.departureEstimated ? { departureEstimated: true } : {}),
     };
   });
   items.sort((a, b) => (a.arrivalAt || "").localeCompare(b.arrivalAt || "") || a.id.localeCompare(b.id));

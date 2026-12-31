@@ -2,15 +2,17 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { initializeApp, getApps } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, Timestamp } = require("firebase-admin/firestore");
 const { createApp } = require("../lib/app");
-const { defaultConfig } = require("../lib/commerce/domain");
+const { defaultConfig, localInstant } = require("../lib/commerce/domain");
+const { processNotificationJobs } = require("../lib/commerce/service");
 
 const KEY = "local-integration-key";
 const PATH = "/v1/integrations/website/bookings";
 const STAFF = "website-staff";
 const day = (offset) => new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);
-let server, base, sequence = 5000;
+let server, base, token, sequence = 5000;
 const db = () => getFirestore();
 
 async function send(body, key = KEY) {
@@ -28,12 +30,39 @@ function order(booking = {}, extra = {}) {
     booking: booking && {
       firstName: "Ana", lastName: "Popescu", email: `site-${orderId}@example.com`, phone: "0700 123 456",
       licensePlate: `is${orderId.slice(-2)}abc`, numberOfPersons: 2,
-      arrival: `${day(5)}T10:30`, departure: `${day(8)}T18:00`,
+      arrivalDay: day(5), departureDay: day(8), takeoff: "14.30", landing: "ora 18:45",
       address: "", country: "România", city: "", postalCode: "",
-      notes: `Comanda site #${orderId}`, paymentMethod: "at_parking", paid: false, totalBani: 15000, ...booking,
+      notes: "", paymentMethod: "at_parking", paid: false, totalBani: 15000, refundedBani: 0, ...booking,
     },
     ...extra,
   };
+}
+/** The same order after a change on the site. */
+const later = (source, booking = {}, seconds = 1) => ({
+  ...source, booking: { ...source.booking, ...booking }, modifiedAt: new Date(Date.now() + seconds * 1000).toISOString(),
+});
+async function admin(method, path, body) {
+  const response = await fetch(base + "/v1" + path, {
+    method, body: body && JSON.stringify(body),
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "Idempotency-Key": randomUUID() },
+  });
+  const text = await response.text();
+  return { status: response.status, body: text.startsWith("{") ? JSON.parse(text) : text };
+}
+/** Staff saves the booking form with some fields changed. */
+async function edit(ref, change, extra = {}) {
+  const b = (await ref.get()).data();
+  const { name, phone, licensePlate, flight, arrival, departure, customerDetails } = b;
+  return admin("PATCH", `/admin/bookings/${ref.id}`, {
+    expectedRevision: b.revision, reason: "",
+    details: { name, phone, licensePlate, flight, arrival, departure, customerDetails, ...change }, ...extra,
+  });
+}
+async function appClient(email) {
+  const session = await fetch(base + "/v1/guest/session", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, phone: "0700999888" }),
+  });
+  return session.json();
 }
 const cancelled = (source, reason = "Comanda a fost anulată pe site.") => ({
   ...source, state: "cancelled", reason, booking: null, modifiedAt: new Date(Date.now() + 1000).toISOString(),
@@ -70,6 +99,14 @@ before(async () => {
     { method: "DELETE" },
   );
   await db().doc(`staffAccess/${STAFF}`).set({ role: "admin", enabled: true });
+  const staff = await getAuth().createUser({ uid: STAFF, email: "website-staff@example.com", password: "Local-Only-123456!" });
+  await getAuth().setCustomUserClaims(staff.uid, { role: "admin" });
+  const login = await fetch(
+    `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=emulator`,
+    { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "website-staff@example.com", password: "Local-Only-123456!", returnSecureToken: true }) },
+  );
+  token = (await login.json()).idToken;
   await configure();
   server = createApp().listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -103,7 +140,12 @@ test("pay-at-parking order becomes a confirmed, unpaid booking in the shared str
   assert.equal(b.paidAmountBani, 0);
   assert.equal(b.licensePlate, "IS 10 ABC");
   assert.equal(b.name, "Ana Popescu");
-  assert.equal(b.arrival, o.booking.arrival);
+  // No agreed hours: whole days, marked as such, with the flight hours kept apart as typed.
+  assert.equal(b.arrival, `${day(5)}T00:00`);
+  assert.equal(b.departure, `${day(8)}T23:59`);
+  assert.equal(b.arrivalEstimated, true);
+  assert.equal(b.departureEstimated, true);
+  assert.deepEqual(b.flightHours, { takeoff: "14.30", landing: "ora 18:45" });
   assert.equal(b.arrivalDay, day(5));
   assert.equal(b.pricing.days, 4);
   assert.equal(b.pricing.totalBani, 15000); // the site's price, not 4 × 19,90
@@ -117,6 +159,7 @@ test("pay-at-parking order becomes a confirmed, unpaid booking in the shared str
   assert.equal(customer.get("profile.cars")[0].plate, "IS 10 ABC");
   const movement = await db().doc(`movements/${snap.id}_arrival`).get();
   assert.equal(movement.get("active"), true);
+  assert.equal(movement.get("estimated"), true);
   assert.equal((await db().doc(`dailyStats/${day(5)}`).get()).get("arrivals"), 1);
   const [notice] = await notices();
   assert.equal(notice.title, "Rezervare nouă de pe site");
@@ -162,11 +205,7 @@ test("orders without a usable email stay separate clients", async () => {
 });
 
 test("a client with an app account sees the booking and earns, then loses, its loyalty step", async () => {
-  const session = await fetch(base + "/v1/guest/session", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "app-client@example.com", phone: "0700999888" }),
-  });
-  const { profile, sessionToken } = await session.json();
+  const { profile, sessionToken } = await appClient("app-client@example.com");
   const o = order({ email: "App-Client@example.com", licensePlate: "IS 41 APP" });
   const snap = await created(o);
   assert.equal(snap.get("ownerUid"), profile.uid);
@@ -236,27 +275,29 @@ test("a full car park or an overlapping plate never loses a site booking", async
 });
 
 test("odd phone or plate is saved and flagged", async () => {
-  const b = (await created(order({ phone: "abc", licensePlate: "???", firstName: "x".repeat(300) }))).data();
+  const b = (await created(order({ phone: "abc", licensePlate: "ABC", firstName: "x".repeat(300) }))).data();
   assert.equal(b.phone, "abc");
   assert.ok(b.name.length <= 100);
   assert.match((await notices())[0].message, /telefonul nu pare corect · numărul auto nu pare corect/);
+  await created(order({ phone: "", licensePlate: "" }));
+  assert.match((await notices())[0].message, /lipsește telefonul · numărul auto lipsește sau nu poate fi citit/);
 });
 
 test("an unreadable order alerts the staff once and is imported after it is fixed", async () => {
-  const broken = { ...order(null), reason: "Lipsește ora sosirii." };
+  const broken = { ...order(null), reason: "Datele de intrare și ieșire nu pot fi citite." };
   assert.equal((await send(broken)).body.result, "attention");
   assert.equal((await send(broken)).body.result, "unchanged");
   const [notice] = await notices();
   assert.equal(notice.title, `Comanda #${broken.orderNumber} de pe site trebuie verificată`);
-  assert.equal(notice.message, "Lipsește ora sosirii.");
+  assert.equal(notice.message, "Datele de intrare și ieșire nu pot fi citite.");
   assert.equal(notice.bookingId, "");
   const fixed = { ...order({ licensePlate: "IS 61 FIX" }), orderId: broken.orderId, orderNumber: broken.orderNumber };
   await created(fixed);
   assert.equal((await send(broken)).body.result, "unchanged");
-  // Departure before arrival, and an hour skipped by the spring clock change.
+  // Departure before arrival, and a day that does not exist.
   for (const dates of [
-    { arrival: `${day(5)}T18:00`, departure: `${day(5)}T09:00` },
-    { arrival: "2027-03-28T03:30", departure: "2027-03-30T10:00" },
+    { arrivalDay: day(6), departureDay: day(5) },
+    { arrivalDay: "2027-02-30", departureDay: "2027-03-02" },
   ]) {
     const o = order(dates);
     assert.equal((await send(o)).body.result, "attention");
@@ -265,14 +306,15 @@ test("an unreadable order alerts the staff once and is imported after it is fixe
 });
 
 test("finished stays and malformed requests create nothing", async () => {
-  const old = order({ arrival: `${day(-9)}T10:00`, departure: `${day(-5)}T10:00` });
+  const old = order({ arrivalDay: day(-9), departureDay: day(-5) });
   assert.equal((await send(old)).body.result, "ignored");
   assert.equal(await bookingsOfOrder(old), 0);
   for (const bad of [
     { ...order(), orderId: "12/../x" },
     { ...order(), extra: true },
     order({ totalBani: -1 }),
-    order({ arrival: "15.01.2027" }),
+    order({ arrivalDay: "15.01.2027" }),
+    order({ arrival: "2027-01-15T10:00" }),
   ]) assert.equal((await send(bad)).status, 400);
 });
 
@@ -283,4 +325,134 @@ test("a booking deleted in the admin does not come back", async () => {
   assert.equal((await send(o)).body.result, "unchanged");
   assert.equal((await send(cancelled(o))).body.result, "unchanged");
   assert.equal(await bookingsOfOrder(o), 0);
+});
+
+test("a one-day stay and stays over both clock changes cover their whole days", async () => {
+  for (const [arrivalDay, departureDay, days, hours] of [
+    [day(5), day(5), 1, 24], ["2027-03-28", "2027-03-28", 1, 23], ["2027-10-31", "2027-10-31", 1, 25], ["2027-03-27", "2027-03-29", 3, 71],
+  ]) {
+    const b = (await created(order({ arrivalDay, departureDay }))).data();
+    assert.equal(b.pricing.days, days);
+    assert.equal(b.pricing.totalBani, 15000);
+    assert.equal(b.departureAt.toMillis() - b.arrivalAt.toMillis(), hours * 3600_000 - 60_000, arrivalDay);
+    assert.equal(b.arrivalAt.toMillis(), localInstant(`${arrivalDay}T00:00`).toMillis());
+  }
+});
+
+test("the calendar, occupancy and export show the stay on its days, with no agreed hour", async () => {
+  const days = ["2027-05-10", "2027-05-11", "2027-05-12"];
+  const snap = await created(order({ arrivalDay: days[0], departureDay: days[2], licensePlate: "IS 71 CAL" }));
+  for (const [date, count] of [["2027-05-09", 0], ...days.map((d) => [d, 1]), ["2027-05-13", 0]]) {
+    const { body } = await admin("GET", `/admin/occupancy-forecast?day=${date}`);
+    assert.equal(body.occupiedCount, count, date);
+    if (count) assert.deepEqual([body.items[0].arrivalEstimated, body.items[0].departureEstimated], [true, true]);
+  }
+  const report = await admin("GET", "/admin/reports?from=2027-05-10&to=2027-05-12");
+  assert.deepEqual(report.body.items.map((m) => [m.kind, m.scheduledLocal, m.estimated]),
+    [["arrival", "2027-05-10T00:00", true], ["departure", "2027-05-12T23:59", true]]);
+  const csv = (await admin("GET", "/admin/reports/export?from=2027-05-10&to=2027-05-12")).body;
+  assert.match(csv, /2027-05-10 \(oră neconfirmată\)/);
+  assert.equal(/00:00|23:59/.test(csv.split("\r\n").filter((row) => row.includes("IS 71 CAL")).map((row) => row.split(";")[2]).join()), false);
+  await admin("POST", `/admin/bookings/${snap.id}/arrive`, { expectedRevision: 1 });
+  const parked = (await admin("GET", "/admin/occupancy")).body.items.find((item) => item.id === snap.id);
+  assert.equal(parked.departureEstimated, true);
+});
+
+test("setting the real hours keeps the site's total and clears only the mark that was changed", async () => {
+  for (const paid of [false, true]) {
+    const snap = await created(order({ paid, paymentMethod: paid ? "online" : "at_parking" }));
+    const phone = await edit(snap.ref, { phone: "0711 000 111" });
+    assert.equal(phone.status, 200, JSON.stringify(phone.body));
+    assert.deepEqual([phone.body.booking.arrivalEstimated, phone.body.booking.departureEstimated], [true, true]);
+    const hour = await edit(snap.ref, { arrival: `${day(5)}T12:30` });
+    assert.equal(hour.status, 200, JSON.stringify(hour.body));
+    const b = hour.body.booking;
+    assert.deepEqual([b.arrivalEstimated, b.departureEstimated], [false, true]);
+    assert.deepEqual(b.pricing, snap.get("pricing"));
+    assert.equal(b.priceDifferenceBani, 0);
+    assert.equal(b.paidAmountBani, paid ? 15000 : 0);
+    assert.equal((await db().doc(`movements/${snap.id}_arrival`).get()).get("estimated"), undefined);
+    assert.equal((await db().doc(`movements/${snap.id}_departure`).get()).get("estimated"), true);
+    assert.equal((await snap.ref.collection("audit").doc(String(b.revision)).get()).get("reason"), `Sosire: ${day(5)} 12:30`);
+    // Another number of days is a new price, so it still needs a reason; its hour stays unknown.
+    const longer = { departure: `${day(9)}T23:59` };
+    assert.equal((await edit(snap.ref, longer)).status, 400);
+    const moved = await edit(snap.ref, longer, { reason: "Clientul stă mai mult" });
+    assert.equal(moved.status, 200);
+    assert.equal(moved.body.booking.departureEstimated, true);
+  }
+});
+
+test("reminders of a stay without hours come in the morning and name only the day", async () => {
+  const { profile } = await appClient("reminder@example.com");
+  const zone = (at) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Bucharest", dateStyle: "short", timeStyle: "short" }).format(at.toDate());
+  for (const [arrivalDay, eve] of [["2027-01-20", "2027-01-19"], ["2027-07-20", "2027-07-19"]]) {
+    const snap = await created(order({ email: "reminder@example.com", arrivalDay, departureDay: arrivalDay }));
+    assert.equal(zone((await db().doc(`jobs/${snap.id}_arrival`).get()).get("dueAt")), `${eve} 09:00`);
+    assert.equal(zone((await db().doc(`jobs/${snap.id}_departure`).get()).get("dueAt")), `${arrivalDay} 08:30`);
+    for (const kind of ["arrival", "departure"]) await db().doc(`jobs/${snap.id}_${kind}`).update({ dueAt: Timestamp.fromMillis(Date.now() - 1000) });
+    await processNotificationJobs();
+    const sent = (await notices(profile.uid)).filter((n) => /Se apropie/.test(n.title) && n.bookingId === snap.id);
+    assert.deepEqual(sent.map((n) => n.message), [`${snap.get("code")} · ${arrivalDay}`, `${snap.get("code")} · ${arrivalDay}`]);
+  }
+  // On the arrival day itself the reminder may still go out: the day is not over.
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Bucharest" }).format(new Date());
+  const now = await created(order({ email: "reminder@example.com", arrivalDay: today, departureDay: day(3), licensePlate: "IS 72 AZI" }));
+  await processNotificationJobs();
+  assert.equal((await db().doc(`jobs/${now.id}_arrival`).get()).get("status"), "done");
+});
+
+test("technical hours do not block the same car from a stay that starts on the departure day", async () => {
+  const email = "handover@example.com";
+  const { profile, sessionToken } = await appClient(email);
+  await created(order({ email, licensePlate: "IS 73 HND", arrivalDay: day(20), departureDay: day(22) }));
+  await created(order({ email, licensePlate: "IS 73 HND", arrivalDay: day(22), departureDay: day(24) }));
+  assert.equal((await notices())[0].title, "Rezervare nouă de pe site");
+  const check = async (arrival, departure) => (await fetch(base + "/v1/availability", {
+    method: "POST", headers: { Authorization: `Guest ${sessionToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Ana Popescu", phone: profile.phone, licensePlate: "IS 73 HND", flight: "", arrival, departure }),
+  })).json();
+  assert.equal((await check(`${day(24)}T20:00`, `${day(26)}T10:00`)).duplicateReservation, false);
+  assert.equal((await check(`${day(23)}T20:00`, `${day(26)}T10:00`)).duplicateReservation, true);
+});
+
+test("an online payment made after the booking is recorded once", async () => {
+  const o = order(), snap = await created(o);
+  const paidOrder = later(o, { paid: true, paymentMethod: "online" });
+  const results = await Promise.all([send(paidOrder), send(paidOrder)]);
+  assert.ok(results.some((r) => r.body.result === "updated"), JSON.stringify(results));
+  assert.equal((await send(paidOrder)).body.result, "unchanged");
+  const b = (await snap.ref.get()).data();
+  assert.deepEqual([b.paymentStatus, b.paymentMethod, b.paidAmountBani, b.priceDifferenceBani, b.bookingStatus], ["paid_online", "online", 15000, 0, "confirmed"]);
+  assert.equal(b.revision, 2);
+  assert.equal((await db().doc(`customers/${b.customerId}`).get()).get("reservationCount"), 1);
+
+  // Already cashed at the car park, or cancelled in the admin: a person decides.
+  for (const [change, words] of [[{ paymentStatus: "paid_at_site", paidAmountBani: 15000 }, /deja înregistrată/], [{ bookingStatus: "cancelled" }, /anulată aici/]]) {
+    const other = order(), saved = await created(other);
+    await saved.ref.update(change);
+    const pay = later(other, { paid: true, paymentMethod: "online" });
+    assert.equal((await send(pay)).body.result, "attention");
+    assert.match((await notices())[0].message, words);
+    assert.equal((await send(pay)).body.result, "unchanged");
+    assert.equal((await saved.ref.get()).get("paymentStatus"), change.paymentStatus || "unpaid");
+  }
+});
+
+test("later changes on the site are told once and never overwrite the admin's booking", async () => {
+  const o = order({ licensePlate: "IS 74 MOD" }), snap = await created(o);
+  await edit(snap.ref, { arrival: `${day(5)}T11:00`, licensePlate: "IS 75 ADM" });
+  const before = (await snap.ref.get()).data();
+  assert.equal((await send(later(o))).body.result, "unchanged");
+  const changed = later(o, { departureDay: day(10), totalBani: 19000 }, 5);
+  assert.equal((await send(changed)).body.result, "attention");
+  const [notice] = await notices();
+  assert.equal(notice.title, `Comanda #${o.orderNumber} a fost modificată pe site`);
+  assert.equal(notice.bookingId, snap.id);
+  assert.match(notice.message, new RegExp(`Perioada: ${day(5)} – ${day(10)} · Total: 190.00 lei · Rezervarea din admin a rămas neschimbată`));
+  assert.equal((await send(changed)).body.result, "unchanged");
+  assert.equal((await send(o)).body.result, "unchanged"); // an older delivery that arrives late
+  assert.equal((await send(later(changed, { refundedBani: 5000 }, 9))).body.result, "attention");
+  assert.match((await notices())[0].message, /Rambursat parțial: 50.00 lei/);
+  assert.deepEqual((await snap.ref.get()).data(), before);
 });

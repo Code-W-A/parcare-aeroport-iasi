@@ -28,9 +28,6 @@ const meta = {
   "_wc_billing/thwcfe-block/ora_decolare": "14.30",
   "_wc_billing/thwcfe-block/ora_aterizare": "18:45",
   "_wc_billing/thwcfe-block/nr_persoane": "2",
-  "_wc_billing/parcare-iasi/ora-sosire": "12:30",
-  "_wc_billing/parcare-iasi/ora-plecare": "19:30",
-  "_wc_shipping/parcare-iasi/ora-sosire": "12:30",
 };
 const woo = (extra = {}, extraMeta = {}) => ({
   id: 999001, number: "999001", status: "processing", currency: "RON", total: "150.00",
@@ -46,10 +43,10 @@ test("pay-at-parking order maps to an unpaid booking, although WooCommerce dates
     orderId: "999001", orderNumber: "999001", modifiedAt: "2027-01-10T08:00:00.000Z", state: "active", reason: "",
     booking: {
       firstName: "Ana", lastName: "Popescu", email: "ana@example.com", phone: "0700123456",
-      licensePlate: "IS00XYZ", numberOfPersons: 2, arrival: "2027-01-15T12:30", departure: "2027-01-18T19:30",
+      licensePlate: "IS00XYZ", numberOfPersons: 2, arrivalDay: "2027-01-15", departureDay: "2027-01-18",
+      takeoff: "14.30", landing: "18:45",
       address: "", country: "România", city: "", postalCode: "",
-      notes: "Comanda site #999001 · Decolare: 14.30 · Aterizare: 18:45 · Ajung cu copii",
-      paymentMethod: "at_parking", paid: false, totalBani: 15000,
+      notes: "Ajung cu copii", paymentMethod: "at_parking", paid: false, totalBani: 15000, refundedBani: 0,
     },
   });
 });
@@ -75,28 +72,27 @@ test("cancelled, refunded and failed orders are sent as cancelled", () => {
 
 test("orders for other products are ignored, in any language of the site", () => {
   assert.deepEqual(mapWooOrder(woo({ meta_data: [] }), now), { ignored: "not-a-parking-order" });
-  assert.deepEqual(mapWooOrder({}, now), { ignored: "not-a-parking-order" });
   for (const product_id of [72, 102, 103]) assert.ok(mapWooOrder(woo({ line_items: [{ product_id }] }), now).order.booking);
 });
 
-test("the hours are found in any section of the checkout", () => {
+test("the checkout fields are found in any section, and a one-day stay is valid", () => {
   for (const section of ["billing", "shipping", "other"]) {
     const { order } = mapWooOrder(woo({ meta_data: metaOf({
       _parking_date_in: "2027-01-15", _parking_date_out: "2027-01-15",
-      [`_wc_${section}/parcare-iasi/ora-sosire`]: "00:00", [`_wc_${section}/parcare-iasi/ora-plecare`]: "23:30",
+      [`_wc_${section}/thwcfe-block/nr_inmatriculare`]: "IS 11 SEC",
     }) }), now);
-    assert.equal(order.booking.arrival, "2027-01-15T00:00");
-    assert.equal(order.booking.departure, "2027-01-15T23:30");
+    assert.equal(order.booking.licensePlate, "IS 11 SEC");
+    assert.deepEqual([order.booking.arrivalDay, order.booking.departureDay], ["2027-01-15", "2027-01-15"]);
+    assert.deepEqual([order.booking.takeoff, order.booking.landing], ["", ""]);
     assert.equal(order.booking.numberOfPersons, 1);
   }
 });
 
 test("an upcoming order that cannot be read goes to the staff; an old one is ignored", () => {
   const cases = [
-    [{ "_wc_billing/parcare-iasi/ora-plecare": "" }, /Lipsește ora/],
-    [{ "_wc_billing/parcare-iasi/ora-plecare": "seara" }, /Lipsește ora/],
-    [{ _parking_date_out: "2027-01-15", "_wc_billing/parcare-iasi/ora-plecare": "10:00" }, /nu este după sosire/],
+    [{ _parking_date_out: "2027-01-14" }, /înaintea datei de intrare/],
     [{ _parking_date_in: "15.01.2027" }, /nu pot fi citite/],
+    [{ _parking_date_in: "" }, /nu pot fi citite/],
   ];
   for (const [change, reason] of cases) {
     const { order } = mapWooOrder(woo({}, change), now);
@@ -106,7 +102,7 @@ test("an upcoming order that cannot be read goes to the staff; an old one is ign
   assert.match(mapWooOrder(woo({ total: "abc" }), now).order.reason, /Totalul/);
   assert.match(mapWooOrder(woo({ currency: "EUR" }), now).order.reason, /Totalul/);
   assert.deepEqual(
-    mapWooOrder(woo({ status: "completed" }, { "_wc_billing/parcare-iasi/ora-plecare": "", _parking_date_in: "2027-01-02", _parking_date_out: "2027-01-09" }), now),
+    mapWooOrder(woo({ status: "completed", total: "abc" }, { _parking_date_in: "2027-01-02", _parking_date_out: "2027-01-09" }), now),
     { ignored: "old-order" },
   );
 });
@@ -153,11 +149,11 @@ test("webhook: accepts the unsigned ping, refuses anything else without a valid 
 
 test("webhook: forwards the mapped order with the integration key and logs no client data", async () => {
   const response = await post(upcoming());
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 201);
   assert.deepEqual(await response.json(), { result: "created", code: "IAS-TEST" });
   assert.equal(calls[0].url, "http://api.test/v1/integrations/website/bookings");
   assert.equal(calls[0].headers["X-Client-Authorization"], "Integration key");
-  assert.equal(calls[0].body.booking.arrival, "2099-01-15T12:30");
+  assert.equal(calls[0].body.booking.arrivalDay, "2099-01-15");
   assert.equal(/Ana|Popescu|0700|IS00XYZ|example\.com/.test(logs.join()), false);
   const other = await post(JSON.stringify(woo({ meta_data: [] })));
   assert.deepEqual(await other.json(), { result: "ignored", reason: "not-a-parking-order" });
@@ -166,7 +162,7 @@ test("webhook: forwards the mapped order with the integration key and logs no cl
 
 test("webhook: retries an unavailable API, then reports the failure", async () => {
   answers = [{ status: 503 }, new Error("network")];
-  assert.equal((await post(upcoming())).status, 200);
+  assert.equal((await post(upcoming())).status, 201);
   assert.equal(calls.length, 3);
   answers = [{ status: 503 }, { status: 503 }, { status: 503 }];
   assert.equal((await post(upcoming())).status, 502);
@@ -178,7 +174,28 @@ test("webhook: retries an unavailable API, then reports the failure", async () =
 
 test("webhook: an order the API refuses is handed to the staff", async () => {
   answers = [{ status: 400 }, { status: 200, body: { result: "attention" } }];
-  assert.deepEqual(await (await post(upcoming())).json(), { result: "attention" });
+  const response = await post(upcoming());
+  assert.equal(response.status, 202);
+  assert.deepEqual(await response.json(), { result: "attention" });
   assert.equal(calls[1].body.booking, null);
   assert.match(calls[1].body.reason, /manual/);
+});
+
+test("webhook: the status code tells a saved booking from everything else", async () => {
+  for (const [result, status] of [["created", 201], ["attention", 202], ["updated", 200], ["unchanged", 200], ["cancelled", 200], ["ignored", 200]]) {
+    answers = [{ status: 200, body: { result } }];
+    assert.equal((await post(upcoming())).status, status, result);
+  }
+});
+
+test("webhook: a signed error instead of an order is reported, not accepted in silence", async () => {
+  for (const body of [{ code: "woocommerce_rest_cannot_view", message: "Sorry" }, null, []]) {
+    assert.equal((await post(JSON.stringify(body))).status, 422);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("partial refunds travel with the order", () => {
+  const { order } = mapWooOrder(woo({ refunds: [{ id: 1, total: "-50.00" }, { id: 2, total: "-10.50" }] }), now);
+  assert.equal(order.booking.refundedBani, 6050);
 });

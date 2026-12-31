@@ -44,6 +44,14 @@ import {
   reverseDay,
 } from "./free-days";
 import { billableAfterFreeDays, percentOfBani } from "../tariff";
+import {
+  estimatesAfter,
+  isEstimated,
+  lateAfter,
+  shownTime,
+  type StayKind,
+  type StayTimes,
+} from "../stay-times";
 import { stripeLiveMode } from "./stripe-client";
 const db = () => getFirestore();
 export function assertNotDeleting(snapshot: FirebaseFirestore.DocumentSnapshot) {
@@ -326,6 +334,7 @@ export function projection(
       active: eligible(next),
       scheduledAt: at,
       scheduledLocal: local,
+      ...(next[`${kind}Estimated`] ? { estimated: true } : {}),
       actualAt: kind === "arrival" ? next.arrivedAt : next.departedAt,
       name: next.name,
       phone: next.phone,
@@ -490,6 +499,8 @@ function hashEmail(email: string) {
   return createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
 }
 
+/** Reminders of a stay without an agreed hour count from this hour of the day. */
+const reminderHour = "09:00";
 export function scheduleReminders(
   tx: Transaction,
   id: string,
@@ -512,7 +523,12 @@ export function scheduleReminders(
       kind,
       revision: b.revision,
       status: active ? "pending" : "cancelled",
-      dueAt: Timestamp.fromMillis(b[`${kind}At`].toMillis() - offset * 60_000),
+      dueAt: Timestamp.fromMillis(
+        (b[`${kind}Estimated`]
+          ? localInstant(`${b[`${kind}Day`]}T${reminderHour}`)
+          : b[`${kind}At`]
+        ).toMillis() - offset * 60_000,
+      ),
     });
   }
 }
@@ -959,6 +975,10 @@ export async function createBooking(
 function editPrice(old: BookingRecord, edit: BookingEdit | BookingInput, config: BookingConfig) {
   if (old.arrival === edit.arrival && old.departure === edit.departure)
     return { pricing: old.pricing, freeDaysReturned: 0 };
+  // The site charged for calendar days: setting the hours of the same days keeps its total.
+  if (old.source === "website" && old.arrivalDay === edit.arrival.slice(0, 10) &&
+      old.departureDay === edit.departure.slice(0, 10))
+    return { pricing: old.pricing, freeDaysReturned: 0 };
   const loyalty = old.loyaltyV2;
   if (!loyalty) return { pricing: pricing(edit, config, old.pricing.discountPercent), freeDaysReturned: 0 };
   const allocated = allocatedFreeDays(loyalty);
@@ -995,7 +1015,7 @@ export function previewGuestEdit(actor: string, id: string, edit: BookingEdit) {
     const old = bookingDto(id, snap.data()!);
     validateGuestEdit(old, actor, edit);
     const config = { ...defaultConfig, ...settings.data() };
-    await assertAvailable(tx, { ...old, ...edit }, config, id, true);
+    await assertAvailable(tx, { ...old, ...edit, ...estimatesAfter(old, edit) }, config, id, true);
     return editPreview(old, edit, config);
   });
 }
@@ -1006,6 +1026,8 @@ export type Action =
   | "arrive"
   | "depart"
   | "payment-at-site"
+  /** Only for orders paid on the public site after they became bookings. */
+  | "payment-online"
   | "reject-cancellation"
   | "cancel";
 export async function mutateBooking(
@@ -1018,6 +1040,7 @@ export async function mutateBooking(
     details?: BookingInput;
     manualTotalBani?: number;
     allowOverCapacity?: boolean;
+    paidBani?: number;
     guestEdit?: BookingEdit & { token: string };
   },
   key: string | undefined,
@@ -1070,6 +1093,7 @@ export async function mutateBooking(
       ...(old.loyaltyV2 ? initializeFreeDays(customer) : customer),
       revision: customer.revision + 1,
     };
+    const paying = action === "payment-at-site" || action === "payment-online";
     let details = input.details;
     let reason = input.reason || "";
     if (guestEdit) {
@@ -1099,7 +1123,7 @@ export async function mutateBooking(
       overCapacity = (
         await assertAvailable(
           tx,
-          details,
+          { ...details, ...estimatesAfter(old as StayTimes, details) },
           config,
           id,
           !!guestEdit,
@@ -1132,13 +1156,16 @@ export async function mutateBooking(
           "CONFLICT",
           "Sosirea programată nu se modifică după intrare.",
         );
-      Object.assign(next, details, period(details));
+      Object.assign(next, details, period(details), estimatesAfter(old as StayTimes, details));
       if (details.customerDetails)
         next.name =
           `${details.customerDetails.firstName} ${details.customerDetails.lastName}`.trim();
       delete next.days;
-      if (changed) {
-        const { pricing: proposed, freeDaysReturned } = editPrice(bookingDto(id, old), details, config);
+      const { pricing: proposed, freeDaysReturned } = editPrice(bookingDto(id, old), details, config);
+      if (changed && proposed === old.pricing)
+        reason ||= [old.arrival !== details.arrival && `Sosire: ${details.arrival.replace("T", " ")}`,
+          old.departure !== details.departure && `Plecare: ${details.departure.replace("T", " ")}`].filter(Boolean).join(" · ");
+      else if (changed) {
         if (old.loyaltyV2) {
           if (!reason.trim())
             throw new ApiError(400, "VALIDATION_ERROR", "Expliquează schimbarea perioadei și confirmă noul total.");
@@ -1241,7 +1268,7 @@ export async function mutateBooking(
         throw new ApiError(409, "CONFLICT", "Confirmă întâi sosirea.");
       next.movementStatus = "departed";
       next.departedAt = Timestamp.now();
-    } else if (action === "payment-at-site") {
+    } else if (paying) {
       if (old.bookingStatus !== "confirmed" || old.paymentStatus !== "unpaid")
         throw new ApiError(
           409,
@@ -1252,6 +1279,12 @@ export async function mutateBooking(
         throw new ApiError(409, "CONFLICT", "Rezervarea nu necesită încasare.");
       next.paymentStatus = "paid_at_site";
       next.paidAmountBani = old.pricing.totalBani;
+      if (action === "payment-online") {
+        next.paymentStatus = "paid_online";
+        next.paymentMethod = "online";
+        next.paidAmountBani = input.paidBani ?? old.pricing.totalBani;
+        next.priceDifferenceBani = old.pricing.totalBani - next.paidAmountBani;
+      }
       if (!old.loyaltyV2) {
         const earned = old.loyaltyEnabled
           ? old.pricing.days * old.pointsPerDay
@@ -1349,6 +1382,7 @@ export async function mutateBooking(
       arrive: "Sosire înregistrată",
       depart: "Plecare înregistrată",
       "payment-at-site": "Încasare la locație înregistrată",
+      "payment-online": "Plată online înregistrată",
       "reject-cancellation": "Cererea de anulare a fost respinsă",
       cancel: "Rezervare anulată",
     };
@@ -1382,7 +1416,7 @@ export async function mutateBooking(
           createdAt: Timestamp.now(),
         },
       );
-    if (action === "payment-at-site" && !old.loyaltyV2)
+    if (paying && !old.loyaltyV2)
       tx.create(
         db().doc(`customers/${old.customerId}/loyaltyLedger/payment_${id}`),
         {
@@ -1390,7 +1424,7 @@ export async function mutateBooking(
           action: "earn",
           delta: next.loyaltyPoints,
           bookingId: id,
-          reason: "Încasare la locație",
+          reason: action === "payment-online" ? "Plată online pe site" : "Încasare la locație",
           createdAt: Timestamp.now(),
         },
       );
@@ -1571,7 +1605,7 @@ export async function processNotificationJobs(max = 100) {
         return;
       const snap = await tx.get(db().doc(`bookings/${fresh.get("bookingId")}`)),
         b = snap.data(),
-        kind = fresh.get("kind");
+        kind = fresh.get("kind") as StayKind;
       if (
         !b ||
         b.revision !== fresh.get("revision") ||
@@ -1579,7 +1613,10 @@ export async function processNotificationJobs(max = 100) {
         !b.ownerUid ||
         b.movementStatus === "departed" ||
         (kind === "arrival" && b.movementStatus !== "waiting") ||
-        b[`${kind}At`].toMillis() < Date.now()
+        (b[`${kind}Estimated`]
+          ? localInstant(lateAfter(b as StayTimes, kind))
+          : b[`${kind}At`]
+        ).toMillis() < Date.now()
       ) {
         tx.update(job.ref, { status: "cancelled" });
         return;
@@ -1598,7 +1635,7 @@ export async function processNotificationJobs(max = 100) {
         event,
         snap.id,
         kind === "arrival" ? "Se apropie sosirea" : "Se apropie plecarea",
-        `${b.code} · ${kind === "arrival" ? b.arrival : b.departure}`,
+        `${b.code} · ${shownTime(b as StayTimes, kind)}`,
       );
       notify();
       tx.create(sentRef, { createdAt: Timestamp.now() });
@@ -1634,8 +1671,20 @@ export function peakDuring(
   }
   return peak;
 }
+/**
+ * One stay ends on the day the next one starts. When one of the two hours is technical, nothing
+ * says that the same car is expected twice at once.
+ */
+function sameDayHandover(a: StayTimes, b: StayTimes) {
+  const follows = (first: StayTimes, second: StayTimes) =>
+    (isEstimated(first, "departure") || isEstimated(second, "arrival")) &&
+    first.departure.slice(0, 10) === second.arrival.slice(0, 10) &&
+    (first.arrival.slice(0, 10) < first.departure.slice(0, 10) ||
+      second.arrival.slice(0, 10) < second.departure.slice(0, 10));
+  return follows(a, b) || follows(b, a);
+}
 export async function availability(
-  input: BookingInput,
+  input: BookingInput & StayTimes,
   tx?: Transaction,
   exclude?: string,
   configOverride?: BookingConfig,
@@ -1654,7 +1703,9 @@ export async function availability(
       s.get("departureAt").toMillis() > times.arrivalAt.toMillis(),
   );
   const duplicate = active.some(
-    (s) => plateKey(s.get("licensePlate") || "") === plateKey(input.licensePlate),
+    (s) =>
+      plateKey(s.get("licensePlate") || "") === plateKey(input.licensePlate) &&
+      !sameDayHandover(s.data() as StayTimes, input),
   );
   const fullDays: string[] = [];
   if (config.capacity) {
@@ -1676,7 +1727,7 @@ export async function availability(
 }
 async function assertAvailable(
   tx: Transaction,
-  input: BookingInput,
+  input: BookingInput & StayTimes,
   config: BookingConfig,
   exclude?: string,
   requireUniquePlate = false,

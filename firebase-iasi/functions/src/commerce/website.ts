@@ -6,7 +6,8 @@ import { billingOnly, cleanDetails, emptyDetails } from "../booking-details";
 import type { BookingConfig, LoyaltyRecord, WebsiteOrder, WebsiteOrderResult } from "../contracts";
 import { matchingGuest } from "../email-verification";
 import { formatPlate, validPlate } from "../license-plate";
-import { defaultConfig, emptyCustomer, hash, period, periodSchema, phoneSchema, prefixes } from "./domain";
+import { dayEnd, dayStart } from "../stay-times";
+import { defaultConfig, emptyCustomer, hash, period, phoneSchema, prefixes } from "./domain";
 import { earnDay, initializeFreeDays, zeroFreeDays } from "./free-days";
 import {
   assertNotDeleting,
@@ -28,6 +29,7 @@ const unspecified = "Nespecificat";
 
 // The client already has a confirmation from the site, so long or odd text is cut or flagged
 // for the operator; it never makes the booking disappear.
+const calendarDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const text = (max: number) => z.string().trim().transform((value) => value.slice(0, max));
 export const websiteOrderSchema = z
   .object({
@@ -36,8 +38,12 @@ export const websiteOrderSchema = z
     modifiedAt: z.string().datetime(),
     state: z.enum(["active", "cancelled"]),
     reason: text(300),
-    booking: periodSchema
-      .extend({
+    booking: z
+      .object({
+        arrivalDay: calendarDay,
+        departureDay: calendarDay,
+        takeoff: text(50),
+        landing: text(50),
         firstName: text(50),
         lastName: text(49),
         email: z.string().trim().toLowerCase()
@@ -53,11 +59,31 @@ export const websiteOrderSchema = z
         paymentMethod: z.enum(["online", "at_parking"]),
         paid: z.boolean(),
         totalBani: z.number().int().min(0).max(100_000_000),
+        refundedBani: z.number().int().min(0).max(100_000_000),
       })
       .strict()
       .nullable(),
   })
   .strict();
+
+type SiteBooking = NonNullable<WebsiteOrder["booking"]>;
+const lei = (bani: number) => `${(bani / 100).toFixed(2)} lei`;
+/** What the site says about a booking, to notice when the order is changed there later. */
+const siteFacts = (input: SiteBooking) => ({
+  "Perioada": `${input.arrivalDay} – ${input.departureDay}`,
+  "Număr auto": input.licensePlate,
+  "Total": lei(input.totalBani),
+  "Rambursat parțial": lei(input.refundedBani),
+  "Client": `${input.firstName} ${input.lastName}`.trim(),
+  "Telefon": input.phone,
+  "Email": input.email,
+  "Persoane": String(input.numberOfPersons),
+  "Decolare": input.takeoff,
+  "Aterizare": input.landing,
+  "Observații": input.notes,
+});
+const factHashes = (input: SiteBooking) =>
+  Object.fromEntries(Object.entries(siteFacts(input)).map(([label, value]) => [label, hash(value)]));
 
 const mappingRef = (orderId: string) =>
   db().doc(`integrationMappings/${hash(["woocommerce", orderId])}`);
@@ -79,7 +105,7 @@ export async function saveWebsiteOrder(order: WebsiteOrder): Promise<WebsiteOrde
 /** Tells the staff, once per order and cause, about an order that needs a person. */
 async function flagOrder(
   order: WebsiteOrder,
-  cause: "import" | "reactivated" | "parked",
+  cause: "import" | "reactivated" | "parked" | "payment",
   reason: string,
 ): Promise<WebsiteOrderResult> {
   const ref = mappingRef(order.orderId);
@@ -107,18 +133,25 @@ async function flagOrder(
 
 async function importOrder(
   order: WebsiteOrder,
-  input: NonNullable<WebsiteOrder["booking"]>,
+  input: SiteBooking,
 ): Promise<WebsiteOrderResult> {
   const mapRef = mappingRef(order.orderId);
   const ref = db().collection("bookings").doc();
-  const reactivated = Symbol();
+  const reactivated = Symbol(), known = Symbol();
   const result = await db().runTransaction(async (tx) => {
     const [mapping, configSnap] = await tx.getAll(mapRef, configRef());
     if (mapping.get("bookingId"))
       return mapping.get("status") === "cancelled" && order.modifiedAt > mapping.get("modifiedAt")
         ? reactivated
-        : ({ result: "unchanged" } as const);
-    const times = period(input);
+        : known;
+    // The site sells calendar days, so without hours the stay covers its whole days.
+    const stay = {
+      arrival: `${input.arrivalDay}T${dayStart}`,
+      departure: `${input.departureDay}T${dayEnd}`,
+      arrivalEstimated: true,
+      departureEstimated: true,
+    };
+    const times = period(stay);
     const now = Timestamp.now();
     // A finished stay is an old order being closed on the site.
     if (times.departureAt.toMillis() < now.toMillis()) return { result: "ignored" } as const;
@@ -140,12 +173,14 @@ async function importOrder(
       orderNotes: input.notes,
     });
     await tx.get(db().doc("availability/version"));
-    const places = await availability({ ...input, name, flight: "" }, tx, undefined, config);
+    const places = await availability({ ...input, ...stay, name, flight: "" }, tx, undefined, config);
     const warnings = [
       places.duplicateReservation && "mașina are deja o rezervare în această perioadă",
       places.fullDays.length > 0 && `nu mai sunt locuri libere (${places.fullDays.join(", ")})`,
-      !phoneSchema.safeParse(input.phone).success && "telefonul nu pare corect",
-      !validPlate(input.licensePlate) && "numărul auto nu pare corect",
+      !phoneSchema.safeParse(input.phone).success &&
+        (input.phone ? "telefonul nu pare corect" : "lipsește telefonul"),
+      !validPlate(input.licensePlate) &&
+        (input.licensePlate ? "numărul auto nu pare corect" : "numărul auto lipsește sau nu poate fi citit"),
     ].filter(Boolean);
 
     const code = `IAS-${ref.id.slice(0, 10).toUpperCase()}`;
@@ -171,9 +206,9 @@ async function importOrder(
       phone: input.phone,
       licensePlate: input.licensePlate,
       flight: "",
-      arrival: input.arrival,
-      departure: input.departure,
+      ...stay,
       ...schedule,
+      flightHours: { takeoff: input.takeoff, landing: input.landing },
       code,
       ownerUid: customer.ownerUid,
       customerId: customer.id,
@@ -262,6 +297,8 @@ async function importOrder(
       orderNumber: order.orderNumber,
       bookingId: ref.id,
       status: "imported",
+      paid: input.paid,
+      facts: factHashes(input),
       modifiedAt: order.modifiedAt,
       updatedAt: now,
     }, { merge: true });
@@ -269,13 +306,90 @@ async function importOrder(
   });
   return result === reactivated
     ? flagOrder(order, "reactivated", "Comanda a fost reactivată pe site, dar rezervarea este anulată aici.")
-    : (result as WebsiteOrderResult);
+    : result === known
+      ? syncOrder(order, input)
+      : (result as WebsiteOrderResult);
+}
+
+/**
+ * An order that already has a booking. Our admin owns the booking from then on: only a later online
+ * payment is recorded. Anything else changed on the site is told to the staff, once per change.
+ */
+async function syncOrder(order: WebsiteOrder, input: SiteBooking): Promise<WebsiteOrderResult> {
+  const mapRef = mappingRef(order.orderId);
+  const mapping = await mapRef.get();
+  const bookingId = mapping.get("bookingId") as string;
+  if (order.modifiedAt < mapping.get("modifiedAt")) return { result: "unchanged" };
+  const booking = await db().doc(`bookings/${bookingId}`).get();
+  // Deleted in the admin: the order must not bring it back.
+  if (!booking.exists) return { result: "unchanged" };
+  const code = booking.get("code") as string;
+  const payment = input.paid && !mapping.get("paid") ? await recordPayment(order, input, bookingId) : null;
+
+  const facts = siteFacts(input), hashes = factHashes(input);
+  const changed = await db().runTransaction(async (tx) => {
+    const fresh = await tx.get(mapRef);
+    const seen = fresh.get("facts") as Record<string, string> | undefined;
+    const changes = Object.entries(facts).filter(([label]) => seen && seen[label] !== hashes[label]);
+    const tell = changes.length > 0 && booking.get("bookingStatus") !== "cancelled";
+    const notify = tell
+      ? await prepareNotices(
+          tx, null, true, hash([mapRef.id, hashes, order.modifiedAt]), bookingId,
+          `Comanda #${order.orderNumber} a fost modificată pe site`,
+          `${code} · ${changes.map(([label, value]) => `${label}: ${value || "—"}`).join(" · ")} · Rezervarea din admin a rămas neschimbată.`.slice(0, 1000),
+        )
+      : null;
+    notify?.();
+    if (!seen || changes.length || (input.paid && !fresh.get("paid")))
+      tx.update(mapRef, {
+        facts: hashes, paid: input.paid || !!fresh.get("paid"),
+        modifiedAt: order.modifiedAt, updatedAt: Timestamp.now(),
+      });
+    return tell;
+  });
+  return payment === "attention" || changed
+    ? { result: "attention", code }
+    : { result: payment || "unchanged", ...(payment ? { code } : {}) };
+}
+
+/** The client chose the car park at first, then paid the same order by card. */
+async function recordPayment(
+  order: WebsiteOrder,
+  input: SiteBooking,
+  bookingId: string,
+): Promise<"updated" | "attention" | null> {
+  for (let attempt = 1; ; attempt++) {
+    const booking = await db().doc(`bookings/${bookingId}`).get();
+    const paymentStatus = booking.get("paymentStatus") as string;
+    if (!booking.exists || paymentStatus === "paid_online") return null;
+    if (booking.get("bookingStatus") === "cancelled" || paymentStatus !== "unpaid") {
+      await flagOrder(order, "payment", paymentStatus === "unpaid"
+        ? `Comanda a fost plătită online (${lei(input.totalBani)}), dar rezervarea este anulată aici.`
+        : `Comanda a fost plătită online (${lei(input.totalBani)}), dar încasarea era deja înregistrată la parcare.`);
+      return "attention";
+    }
+    const revision = booking.get("revision") as number;
+    try {
+      await mutateBooking(
+        actor, bookingId, "payment-online",
+        { expectedRevision: revision, paidBani: input.totalBani, reason: `Comanda #${order.orderNumber} plătită pe site` },
+        `website-paid-${order.orderId}-${revision}`,
+      );
+      return "updated";
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && attempt < 3) continue;
+      if (!(error instanceof ApiError) || error.status >= 500) throw error;
+      await flagOrder(order, "payment",
+        `Comanda a fost plătită online (${lei(input.totalBani)}), dar plata nu a putut fi înregistrată aici: ${error.message}`);
+      return "attention";
+    }
+  }
 }
 
 /** The client's file: by email, as when staff add a client; an existing file is not rewritten. */
 async function clientOf(
   tx: FirebaseFirestore.Transaction,
-  input: NonNullable<WebsiteOrder["booking"]>,
+  input: SiteBooking,
   v2: boolean,
 ): Promise<{ customer: LoyaltyRecord; name: string }> {
   const name = `${input.firstName} ${input.lastName}`.trim();
